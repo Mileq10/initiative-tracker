@@ -19,3 +19,11 @@ npm run dev
 6. Zapisane walki można później wczytać z katalogu.
 
 Dane zostają w przeglądarce (`localStorage`).
+
+## GitHub Pages
+
+Po pushu na `main` workflow buduje aplikację i publikuje ją pod adresem:
+
+https://mileq10.github.io/initiative-tracker/
+
+W ustawieniach repozytorium źródło GitHub Pages musi być ustawione na **GitHub Actions**.

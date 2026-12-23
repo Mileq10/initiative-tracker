@@ -1,4 +1,5 @@
 node_modules
 dist
+.pages-preview
 .DS_Store
 *.local

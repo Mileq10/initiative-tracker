@@ -92,7 +92,7 @@ export default function App() {
   const onBoard = fight || ended;
 
   useEffect(() => {
-    fetch("/monsters.json")
+    fetch(`${import.meta.env.BASE_URL}monsters.json`)
       .then((res) => {
         if (!res.ok) throw new Error("Nie udało się wczytać glosariusza");
         return res.json() as Promise<Monster[]>;
