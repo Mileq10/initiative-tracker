@@ -1,4 +1,4 @@
-import type { LootQuality, LootResult } from "../types";
+import type { Combatant, LootQuality, LootResult, Session } from "../types.ts";
 
 export type { LootQuality, LootResult };
 
@@ -107,9 +107,9 @@ export function lootQuality(dexterity: number | null): LootQuality {
   return "good";
 }
 
-function pick(entries: LootEntry[]): LootEntry {
+function pick(entries: LootEntry[], random: () => number): LootEntry {
   const total = entries.reduce((sum, entry) => sum + entry.weight, 0);
-  let roll = Math.random() * total;
+  let roll = random() * total;
   for (const entry of entries) {
     roll -= entry.weight;
     if (roll <= 0) return entry;
@@ -123,10 +123,10 @@ function tableFor(quality: LootQuality, tier: number): LootEntry[] {
   return GOOD[tier];
 }
 
-export function rollLoot(crLabel: string | undefined, dexterity: number | null): LootResult {
+export function rollLoot(crLabel: string | undefined, dexterity: number | null, random = Math.random): LootResult {
   const quality = lootQuality(dexterity);
   const tier = lootTier(crLabel);
-  const entry = dexterity === null ? WEAK[tier][0] : pick(tableFor(quality, tier));
+  const entry = pick(tableFor(quality, tier), random);
   return {
     label: entry.label,
     detail: entry.detail,
@@ -139,4 +139,115 @@ export function qualityLabel(quality: LootQuality): string {
   if (quality === "weak") return "Słabszy łup";
   if (quality === "normal") return "Zwykły łup";
   return "Lepszy łup";
+}
+
+export function settlement(session: Session) {
+  const foes = session.enemies.filter(actor => actor.side === "enemy");
+  const defeated = foes.filter(actor => actor.hp <= 0);
+  return {
+    defeated,
+    surviving: foes.filter(actor => actor.hp > 0),
+    xp: defeated.reduce((sum, actor) => sum + (actor.xp ?? 0), 0),
+  };
+}
+
+// A single roll of all eligible creatures is a single undoable action.
+export function distribute(enemies: Combatant[], reroll: boolean, draw: (actor: Combatant) => LootResult) {
+  return enemies.map(actor => {
+    if (actor.side !== "enemy" || actor.hp > 0 || actor.skipped || actor.loot?.locked) return actor;
+    if (actor.loot && !reroll) return actor;
+    return { ...actor, loot: draw(actor) };
+  });
+}
+
+export const coins = ["sm", "ss", "se", "sz", "sp"] as const;
+export type Coin = typeof coins[number];
+
+export function normalizeReward(result: LootResult): LootResult {
+  // Early saves stored gold as localized text instead of a denomination and count.
+  const legacy = !result.kind && /^(\d+) szt\. złota$/.exec(result.label);
+  return legacy ? {...result, label:"sz", kind:"coin", quantity:Number(legacy[1])} : result;
+}
+
+export function rewardName(result: LootResult) {
+  const {kind, quantity = 1, label} = normalizeReward(result);
+  return kind === "coin" ? quantity+" "+label : (quantity > 1 ? quantity+" × " : "")+label;
+}
+
+export function hoardSlot(slot: number, cr: string, random = Math.random): LootResult {
+  if (slot === 0) {
+    const quantity = (10 + Math.floor(random()*21)) * (1 + lootTier(cr)) ** 2;
+    return {kind:"coin", label:"sz", quantity, detail:"", quality:"good", dexterity:null};
+  }
+  return {...rollLoot(cr, slot === 1 ? 12 : 15, random), dexterity:null};
+}
+
+export function rewardsFor(session:Session) {
+  return [
+    ...settlement(session).defeated.flatMap(a=>a.loot && !a.skipped ? [a.loot] : []),
+    ...(session.hoard ?? []), ...(session.rewards ?? []),
+  ];
+}
+export function totals(session: Session) {
+  return aggregate(rewardsFor(session),session.shares ?? Math.max(1,Object.keys(session.joined).length));
+}
+export function aggregate(values:LootResult[],people=1) {
+  const currency = new Map<Coin,number>();
+  const items = new Map<string,{name:string; count:number}>();
+  for (const raw of values) {
+    const {kind,label,quantity = 1} = normalizeReward(raw);
+    if (kind === "empty") continue;
+    if (kind === "coin") {
+      const coin = label as Coin;
+      currency.set(coin,(currency.get(coin) ?? 0) + quantity);
+    } else {
+      const name = label.trim().replace(/\s+/g," ");
+      const key = name.toLocaleLowerCase("pl");
+      const entry = items.get(key) ?? {name,count:0};
+      items.set(key,{...entry,count:entry.count+quantity});
+    }
+  }
+
+  const money = coins.filter(coin=>currency.has(coin)).map(coin=>{
+    const amount = currency.get(coin)!;
+    return {coin, amount, each:Math.floor(amount/people), remainder:amount%people};
+  });
+  return {money, items:[...items.values()], people};
+}
+
+// Deliberately allow only public item names, quantities and the split into the clipboard.
+export function playerList(session: Session) {
+  const {money,items,people} = totals(session);
+  const lines = ["Łup drużyny"];
+  if (money.length) {
+    lines.push("Monety · "+money.map(m=>m.amount+" "+m.coin).join(", "));
+    if (people>1) {
+      lines.push("Na osobę (podział na "+people+") · "+money.map(m=>m.each+" "+m.coin).join(", "));
+      const rest = money.filter(m=>m.remainder);
+      if (rest.length) lines.push("Reszta · "+rest.map(m=>m.remainder+" "+m.coin).join(", "));
+    }
+  }
+  for(const item of items) lines.push(item.count+" × "+item.name);
+  return lines.join("\n");
+}
+
+// A reroll keeps the original test. A first roll uses the current search form.
+export function groupTest(actor:Combatant,scores:Record<string,string>,test?:string) {
+  if(actor.loot) return {score:actor.loot.dexterity??null,ability:actor.loot.test};
+  const value=scores[actor.id];
+  if(test===undefined || !value) return {score:null,ability:undefined};
+  if(!test.trim() || !Number.isSafeInteger(Number(value))) return null;
+  return {score:Number(value),ability:test.trim()};
+}
+
+export function validHoardCr(cr:string) {
+  return !!cr.trim() && Number(cr)>=0 && Number(cr)<=30;
+}
+
+export function rollHoard(hoard:LootResult[],cr:string,slot?:number,random=Math.random) {
+  if(!validHoardCr(cr)) throw new Error("SW skarbca musi mieścić się w zakresie 0–30");
+  return {hoardCr:cr,hoard:[0,1,2].map(i=>{
+    if(hoard[i]?.locked || (slot!==undefined && slot!==i)) return hoard[i];
+    return hoardSlot(i,cr,random);
+  })};
 }

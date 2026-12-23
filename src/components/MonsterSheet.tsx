@@ -1,9 +1,15 @@
+import { Modal } from "./Modal";
 import type { Monster } from "../types";
 import { formatMod } from "../types";
-import { sizeLabel, typeLabel } from "../lib/labels";
+import { creatureLabel } from "../lib/labels";
 
 type Props = {
   monster: Monster;
+  inline?: boolean;
+  actor?: string;
+  current?: {hp?:number;maxHp:number;ac?:number;temp?:number};
+  notes?: string;
+  onNotes?: (notes:string) => void;
   onClose: () => void;
   onAdd: (count: number) => void;
   onAddNpc?: (count: number) => void;
@@ -23,16 +29,15 @@ function senseText(senses: Monster["senses"]): string {
     .join(", ");
 }
 
-export function MonsterSheet({ monster, onClose, onAdd, onAddNpc }: Props) {
-  return (
-    <div className="sheet-backdrop" onClick={onClose}>
+export function MonsterSheet({ monster, onClose, onAdd, onAddNpc, inline, actor, current, notes, onNotes }: Props) {
+  const content = (
       <article className="monster-sheet" onClick={(event) => event.stopPropagation()}>
         <header>
           <div>
             <p className="eyebrow">Karta przeciwnika</p>
-            <h2>{monster.name}</h2>
+            <h2>{actor ?? monster.name}</h2>
             <p className="muted">
-              {sizeLabel(monster.size)} {typeLabel(monster.type)}
+              {creatureLabel(monster.size, monster.type)}
               {monster.subtype ? ` (${monster.subtype})` : ""}, {monster.alignment || "bez charakteru"}
             </p>
           </div>
@@ -41,16 +46,18 @@ export function MonsterSheet({ monster, onClose, onAdd, onAddNpc }: Props) {
           </button>
         </header>
 
+        {onNotes && <label>Notatki MG<textarea value={notes ?? ""} onChange={e=>onNotes(e.target.value)} /></label>}
         <div className="stat-pills">
           <div>
             <span>KP</span>
-            <strong>{monster.ac}</strong>
+            <strong>{current ? current.ac ?? "—" : monster.ac}</strong>
           </div>
           <div>
             <span>PW</span>
             <strong>
-              {monster.hp}
-              <small> {monster.hitDice}</small>
+              {current ? (current.hp===undefined ? "—" : current.hp+"/"+current.maxHp) : monster.hp}
+              {current?.hp!==undefined && !!current.temp && <small className="shield">+{current.temp} tymcz.</small>}
+              {!current && <small> {monster.hitDice}</small>}
             </strong>
           </div>
           <div>
@@ -121,7 +128,7 @@ export function MonsterSheet({ monster, onClose, onAdd, onAddNpc }: Props) {
         <SheetBlock title="Reakcje" items={monster.reactions} />
         <SheetBlock title="Akcje legendarne" items={monster.legendary} />
 
-        <footer className="sheet-actions">
+        {!actor && <footer className="sheet-actions">
           <button type="button" onClick={() => onAdd(1)}>
             Dodaj 1
           </button>
@@ -133,10 +140,10 @@ export function MonsterSheet({ monster, onClose, onAdd, onAddNpc }: Props) {
               Dodaj jako NPC
             </button>
           )}
-        </footer>
+        </footer>}
       </article>
-    </div>
   );
+  return inline ? content : <Modal label={monster.name} close={onClose}>{content}</Modal>;
 }
 
 function SheetBlock({ title, items }: { title: string; items: { name: string; desc: string }[] }) {

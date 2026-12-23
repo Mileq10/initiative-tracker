@@ -55,11 +55,11 @@ export function NavTree({
 
   return (
     <>
-      {open && <button type="button" className="nav-backdrop" aria-label="Zamknij foldery" onClick={onClose} />}
+      {open && <button type="button" className="nav-backdrop" aria-label="Zamknij kampanie" onClick={onClose} />}
       <aside className={`nav-tree ${open ? "open" : ""}`}>
         <div className="nav-tree-head">
           <div>
-            <p className="eyebrow">Foldery</p>
+
             <h2>Kampanie</h2>
           </div>
           <button type="button" className="ghost nav-close" onClick={onClose}>
@@ -125,6 +125,11 @@ export function NavTree({
                                     onClick={() => onLoadEncounter(campaign.id, session.id, encounter.id)}
                                   >
                                     {encounter.name}
+                                    <small style={{display:"block"}}>
+                                      {encounter.snapshot
+                                        ? (encounter.snapshot.phase === "ended" ? "Zobacz wynik" : "Wznów") + " · R" + encounter.snapshot.round + " · " + new Date(encounter.savedAt).toLocaleTimeString("pl-PL")
+                                        : "Szablon"}
+                                    </small>
                                   </button>
                                   <button
                                     type="button"
@@ -153,7 +158,7 @@ export function NavTree({
                       }}
                     >
                       <input
-                        placeholder="Nowa sesja"
+                        aria-label="Nowa sesja" placeholder="Nowa sesja"
                         value={campaign.id === activeCampaignId ? sessionName : ""}
                         onChange={(event) => setSessionName(event.target.value)}
                         onFocus={() => onSelectCampaign(campaign.id)}
@@ -177,7 +182,7 @@ export function NavTree({
           }}
         >
           <input
-            placeholder="Nowa kampania"
+            aria-label="Nowa kampania" placeholder="Nowa kampania"
             value={campaignName}
             onChange={(event) => setCampaignName(event.target.value)}
           />

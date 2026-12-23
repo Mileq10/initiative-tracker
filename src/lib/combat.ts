@@ -1,5 +1,5 @@
-import type { Combatant, Monster, PartyMember } from "../types";
-import { abilityMod } from "../types";
+import type { Combatant, Monster, PartyMember } from "../types.ts";
+import { abilityMod } from "../types.ts";
 
 export function uid(prefix = "id"): string {
   return `${prefix}-${crypto.randomUUID()}`;
@@ -9,14 +9,16 @@ export function rollD20(): number {
   return Math.floor(Math.random() * 20) + 1;
 }
 
-export function sortCombatants(list: Combatant[]): Combatant[] {
+export function sortCombatants(list: Combatant[], ties: string[] = []): Combatant[] {
   return [...list].sort((a, b) => {
     const ai = a.initiative ?? -999;
     const bi = b.initiative ?? -999;
     if (bi !== ai) return bi - ai;
+    const rank = (id: string) => ties.includes(id) ? ties.indexOf(id) : ties.length;
+    if (rank(a.id) !== rank(b.id)) return rank(a.id) - rank(b.id);
     if (b.dex !== a.dex) return b.dex - a.dex;
     if (a.side !== b.side) return a.side === "enemy" ? 1 : -1;
-    return a.name.localeCompare(b.name, "pl");
+    return a.name.localeCompare(b.name, "pl", {numeric:true});
   });
 }
 
@@ -41,16 +43,22 @@ export function buildOrder(
   enemies: Combatant[],
   party: PartyMember[],
   joined: Record<string, number>,
+  ties: string[] = [],
 ): Combatant[] {
   const players = party
     .filter((member) => joined[member.id] !== undefined)
     .map((member) => playerCombatant(member, joined[member.id]));
   const ready = enemies.filter((enemy) => enemy.initiative !== null);
-  return sortCombatants([...ready, ...players]);
+  return sortCombatants([...ready, ...players], ties);
 }
 
 export function livingThenDead(list: Combatant[]): Combatant[] {
   return [...list.filter((item) => item.hp > 0), ...list.filter((item) => item.hp <= 0)];
+}
+
+// Only the visual list moves defeated characters. Turn navigation needs their original positions.
+export function combatOrders(initiative: Combatant[]) {
+  return { initiative, order: livingThenDead(initiative) };
 }
 
 function turnPool(order: Combatant[]): Combatant[] {

@@ -1,3 +1,15 @@
+import {Offline} from "./components/Offline";
+import {CampaignHistory,EncounterTools} from "./components/Encounters";
+import {cleared,reinforce,startRound} from "./lib/encounters";
+import { ScreenControl } from "./components/Screen";
+import { standardRules } from "./lib/treasure";
+import {EffectsEditor, Reminders} from "./components/Effects";
+import {moveTurn, descriptions} from "./lib/effects";
+import { AreaDamage, HealthEditor, DeathSaves } from "./components/Health";
+import { changeHealth, type HealthChange } from "./lib/health";
+import { habitats, matches, nextName, rollBatch } from "./lib/bestiary";
+import { Modal } from "./components/Modal";
+import { putSession, record, template, travel } from "./lib/history";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { HpControls } from "./components/HpControls";
 import { LootPanel } from "./components/LootPanel";
@@ -5,27 +17,25 @@ import { MonsterSheet } from "./components/MonsterSheet";
 import { NavTree } from "./components/NavTree";
 import {
   buildOrder,
+  combatOrders,
   dexMod,
   difficultyLabel,
   encounterMultiplier,
   livingThenDead,
   monsterDifficulty,
   nextTurnId,
-  prevTurnId,
   randomEncounter,
   rollD20,
   uid,
 } from "./lib/combat";
-import { sizeLabel, typeLabel } from "./lib/labels";
-import { rollLoot } from "./lib/loot";
-import { blankGameSession, blankSession, loadStore, saveStore } from "./lib/storage";
+import { creatureLabel, typeLabel } from "./lib/labels";
+import { blankGameSession, blankSession, downloadStore, type Store, StoreConflict, parseStoreBackup, saveStore } from "./lib/storage";
 import type {
   Campaign,
   Combatant,
   GameSession,
   Monster,
   PartyMember,
-  SavedEncounter,
   Session,
   Settings,
   Side,
@@ -45,12 +55,29 @@ type EditTarget =
   | { kind: "party"; id: string }
   | { kind: "combatant"; id: string };
 
-export default function App() {
+export default function App({initial,raw}:{initial:Store;raw:string|null}) {
   const [monsters, setMonsters] = useState<Monster[]>([]);
-  const [store, setStore] = useState(() => loadStore());
+  const [store, setStore] = useState(initial);
+  const lastSaved=useRef(raw);
+  const [conflict,setConflict]=useState(false);
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
-  const [crFilter, setCrFilter] = useState("all");
+  const [minCr,setMinCr] = useState("");
+  const [maxCr,setMaxCr] = useState("");
+  const [habitat,setHabitat] = useState("");
+  const [collection,setCollection] = useState("");
+  const [quantity,setQuantity] = useState("1");
+  const count = Math.min(99, Math.max(1, Math.floor(Number(quantity) || 1)));
+  const [rollMode,setRollMode] = useState("individual");
+  const [manual,setManual] = useState("10");
+  const [sheetId,setSheetId] = useState("");
+  const [wide,setWide] = useState(window.innerWidth >= 1200);
+  useEffect(()=>{
+    function resize(){setWide(window.innerWidth >= 1200)}
+    window.addEventListener("resize",resize);
+    return ()=>window.removeEventListener("resize",resize);
+  },[]);
+  const levels = useMemo(()=>Array.from(new Map(monsters.map(m=>[m.cr,m.crLabel]))).sort(([a],[b])=>a-b),[monsters]);
   const [difficultyFilter, setDifficultyFilter] = useState("all");
   const [pendingConfirm, setPendingConfirm] = useState<null | { title: string; confirmLabel: string; onConfirm: () => void }>(null);
   const [selected, setSelected] = useState<Monster | null>(null);
@@ -76,16 +103,16 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [playedPrompt, setPlayedPrompt] = useState(false);
   const playedDeclined = useRef(false);
+  const importInput = useRef<HTMLInputElement>(null);
 
   const campaign = store.campaigns.find((item) => item.id === store.activeCampaignId) ?? store.campaigns[0];
   const gameSession =
     campaign.sessions.find((item) => item.id === store.activeSessionId) ?? campaign.sessions[0] ?? blankGameSession();
-  const party = campaign.party;
   const session = store.sessions[gameSession.id] ?? blankSession();
-  const savedEncounterId =
-    session.encounterId && gameSession.encounters.some((item) => item.id === session.encounterId)
-      ? session.encounterId
-      : (gameSession.encounters.find((item) => item.name === session.encounterName)?.id ?? null);
+  const party = session.roster ?? campaign.party;
+  const savedEncounterId = session.encounterId;
+  const [saveError, setSaveError] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const settings = store.settings;
   const fight = session.phase === "fight";
   const ended = session.phase === "ended";
@@ -94,14 +121,51 @@ export default function App() {
   useEffect(() => {
     fetch(`${import.meta.env.BASE_URL}monsters.json`)
       .then((res) => {
-        if (!res.ok) throw new Error("Nie udało się wczytać glosariusza");
+        if (!res.ok) throw new Error("Nie udało się wczytać bestiariusza");
         return res.json() as Promise<Monster[]>;
       })
       .then(setMonsters)
       .catch((error: Error) => setLoadError(error.message));
   }, []);
 
-  useEffect(() => saveStore(store), [store]);
+  useEffect(() => {
+    try {
+      lastSaved.current=saveStore(store,lastSaved.current);
+      setSaveError(false);
+    } catch(error) {
+      if(error instanceof StoreConflict) setConflict(true);
+      else setSaveError(true);
+    }
+  }, [store]);
+
+  function rewind(direction: "undo" | "redo") {
+    setPlayedPrompt(false);
+    playedDeclined.current = false;
+    setToast("");
+    setJoinDraft({});
+    setStore(current => putSession(current, gameSession.id, travel(current.sessions[gameSession.id], direction)));
+  }
+
+  useEffect(() => {
+    if (!onBoard || pendingConfirm || historyOpen || selected || partyOpen || settingsOpen || editTarget || bestiaryOpen || playedPrompt) return;
+    function shortcut(event: KeyboardEvent) {
+      if (event.repeat || navOpen || document.querySelector("dialog[open],details[open],.card-menu-panel")) return;
+      if (event.target instanceof Element && event.target.closest("input,textarea,select,[contenteditable]")) return;
+      const key=event.key.toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && key==="z") {
+        event.preventDefault();
+        rewind(event.shiftKey ? "redo" : "undo");
+      } else if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (key==="?") setShortcuts(true);
+        if (turnsOpen && (key==="n" || key==="p")) {
+          event.preventDefault();
+          advance(key==="n"?1:-1);
+        }
+      }
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  });
 
   useEffect(() => {
     if (!toast) return;
@@ -113,24 +177,57 @@ export default function App() {
     setToast(message);
   }
 
+  function exportBackup() {
+    downloadStore(store);
+    setSettingsOpen(false);
+    notify("Rozpoczęto pobieranie kopii JSON");
+  }
+
+  async function importBackup(file: File) {
+    try {
+      const next = parseStoreBackup(await file.text());
+      setPendingConfirm({
+        title: "Import zastąpi kampanie, potyczki, drużynę, bieżącą walkę i ustawienia. Kontynuować?",
+        confirmLabel: "Importuj",
+        onConfirm: () => {
+          setStore(next);
+          setJoinDraft({});
+          setPlayedPrompt(false);
+          playedDeclined.current = false;
+          setSelected(null);
+          setEditTarget(null);
+          setPartyOpen(false);
+          setSettingsOpen(false);
+          setBestiaryOpen(false);
+          notify("Zaimportowano dane z pliku JSON");
+        },
+      });
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Nie udało się zaimportować pliku");
+    }
+  }
+
   const monsterById = useMemo(() => new Map(monsters.map((monster) => [monster.id, monster])), [monsters]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return monsters.filter((monster) => {
-      if (q && !monster.name.toLowerCase().includes(q) && !typeLabel(monster.type).includes(q)) return false;
+    const results = monsters.filter((monster) => {
+      if (q && !matches(monster,q)) return false;
+      if (collection === "fav" && !store.favorites?.includes(monster.id)) return false;
+      if (collection === "recent" && !store.recent?.includes(monster.id)) return false;
+      if (habitat === "unknown" && Object.values(habitats).some(names=>names.includes(monster.name))) return false;
+      if (habitat && habitat !== "unknown" && !habitats[habitat].includes(monster.name)) return false;
       if (typeFilter !== "all" && monster.type !== typeFilter) return false;
-      if (crFilter === "low" && monster.cr > 1) return false;
-      if (crFilter === "mid" && (monster.cr < 2 || monster.cr > 5)) return false;
-      if (crFilter === "high" && (monster.cr < 6 || monster.cr > 10)) return false;
-      if (crFilter === "epic" && monster.cr < 11) return false;
-      if (difficultyFilter !== "all" && monsterDifficulty(monster.xp, party) !== difficultyFilter) return false;
+      if ((minCr && monster.cr < Number(minCr)) || (maxCr && monster.cr > Number(maxCr))) return false;
+      if (party.length && difficultyFilter !== "all" && monsterDifficulty(monster.xp, party) !== difficultyFilter) return false;
       return true;
     });
-  }, [monsters, query, typeFilter, crFilter, difficultyFilter, party]);
+    const recent = store.recent ?? [];
+    return collection === "recent" ? results.sort((a,b)=>recent.indexOf(a.id)-recent.indexOf(b.id)) : results;
+  }, [monsters, query, typeFilter, minCr, maxCr, difficultyFilter, party, habitat, collection, store.favorites, store.recent]);
 
-  const order = useMemo(() => {
-    const built = buildOrder(session.enemies, party, session.joined).map((combatant) => {
+  const { initiative, order } = useMemo(() => {
+    const built = buildOrder(session.enemies, party, session.joined, session.tieOrder).map((combatant) => {
       if (combatant.side === "player") {
         const member = party.find((item) => item.id === combatant.partyId);
         return member
@@ -150,18 +247,19 @@ export default function App() {
           }
         : combatant;
     });
-    return livingThenDead(built);
-  }, [session.enemies, party, session.joined, settings.npcColor]);
+    return combatOrders(built);
+  }, [session.enemies, party, session.joined, session.tieOrder, settings.npcColor]);
+
 
   const waitingPlayers = party.filter((member) => session.joined[member.id] === undefined);
   const joinedCount = party.length - waitingPlayers.length;
   const foes = session.enemies.filter((enemy) => enemy.side !== "npc");
   const livingFoes = foes.filter((enemy) => enemy.hp > 0);
   const enemiesReady = foes.length > 0 && foes.every((enemy) => enemy.initiative !== null) && livingFoes.length > 0;
-  const canStart = session.phase === "prep" && enemiesReady;
+  const canStart = session.phase === "prep" && livingFoes.length > 0;
   const canBeginTurns = party.length === 0 || joinedCount > 0;
-  const turnsOpen = fight && Boolean(session.turnsStarted);
-  const lootReady = ended;
+  const turnsOpen = fight && Boolean(session.turnsStarted) && !(session.waves && cleared(session));
+  const [rosterOpen,setRosterOpen] = useState(false);
 
   const difficultyParty =
     joinedCount > 0 && (fight || ended) ? party.filter((member) => session.joined[member.id] !== undefined) : party;
@@ -188,7 +286,7 @@ export default function App() {
     patchStore((current) => {
       const existing = current.sessions[gameSession.id] ?? blankSession();
       const next = typeof patch === "function" ? patch(existing) : { ...existing, ...patch };
-      return { ...current, sessions: { ...current.sessions, [gameSession.id]: next } };
+      return putSession(current, gameSession.id, record(existing, next));
     });
   }
 
@@ -203,34 +301,41 @@ export default function App() {
   }
 
   function setParty(updater: (current: PartyMember[]) => PartyMember[]) {
-    updateCampaign((current) => ({ ...current, party: updater(current.party) }));
+    if (session.roster) {
+      updateSession(current => ({...current, roster: updater(current.roster ?? campaign.party)}));
+    } else updateCampaign((current) => ({ ...current, party: updater(current.party) }));
   }
 
   function addMonster(monster: Monster, count: number, asNpc = false) {
-    const start = session.enemies.filter((enemy) => enemy.monsterId === monster.id).length;
+    const groupId = rollMode === "shared" ? uid("group") : undefined;
+    const start = Number(nextName(monster.name, session.enemies).split(" ").at(-1));
     const added: Combatant[] = Array.from({ length: count }, (_, index) => ({
-      id: uid("enemy"),
+      id: uid("enemy"), groupId,
       side: asNpc ? "npc" : "enemy",
-      name: count === 1 && start === 0 ? monster.name : `${monster.name} ${start + index + 1}`,
+      name: monster.name + " " + (start + index),
       monsterId: monster.id,
       maxHp: monster.hp,
       hp: monster.hp,
       ac: monster.ac,
       dex: monster.dex,
       initBonus: dexMod(monster.dex),
-      initiative: null,
+      initiative: rollMode === "manual" ? Number(manual) : null,
       crLabel: monster.crLabel,
       xp: monster.xp,
       notes: "",
       color: asNpc ? settings.npcColor : undefined,
     }));
-    updateSession((current) => ({ ...current, enemies: [...current.enemies, ...added] }));
+    const batch = fight || groupId ? rollBatch(added) : added;
+    patchStore(current => ({...current, recent:[monster.id,...(current.recent ?? []).filter(id=>id!==monster.id)].slice(0,20)}));
+    updateSession(current=>reinforce(current,batch));
+    setQuantity("1");
+    setRollMode("individual");
     setSelected(null);
     notify(count === 1 ? `Dodano ${added[0].name}` : `Dodano ${count} × ${monster.name}`);
   }
 
   function addCustom() {
-    if (!customForm.name.trim()) return;
+    if (!customForm.name.trim() || !Number.isSafeInteger(customForm.hp) || customForm.hp<1) return;
     const enemy: Combatant = {
       id: uid("enemy"),
       side: customForm.npc ? "npc" : "enemy",
@@ -240,11 +345,11 @@ export default function App() {
       ac: customForm.ac,
       dex: customForm.dex,
       initBonus: dexMod(customForm.dex),
-      initiative: null,
+      initiative: fight ? rollD20() + dexMod(customForm.dex) : null,
       notes: "",
       color: customForm.npc ? settings.npcColor : undefined,
     };
-    updateSession((current) => ({ ...current, enemies: [...current.enemies, enemy] }));
+    updateSession(current=>reinforce(current,[enemy]));
     setCustomForm({ name: "", hp: 10, ac: 12, dex: 12, npc: false });
     notify(`Dodano ${enemy.name}`);
   }
@@ -271,13 +376,7 @@ export default function App() {
   }
 
   function markEncounterPlayed() {
-    if (savedEncounterId) {
-      updateGameSession((current) => ({
-        ...current,
-        encounters: current.encounters.map((item) => (item.id === savedEncounterId ? { ...item, played: true } : item)),
-      }));
-    }
-    updateSession({ played: true });
+    patchStore(current => putSession(current, gameSession.id, {...current.sessions[gameSession.id], played:true}));
     setPlayedPrompt(false);
   }
 
@@ -287,6 +386,7 @@ export default function App() {
   }
 
   function finishIfWiped(enemies: Combatant[]) {
+    if(session.waves) return false;
     const wiped = foesCleared(enemies);
     if (wiped && session.phase === "fight") {
       updateSession((current) => ({
@@ -301,35 +401,49 @@ export default function App() {
     return wiped && session.phase === "fight";
   }
 
-  function setCombatantHp(combatant: Combatant, hp: number) {
-    if (combatant.side === "player" && combatant.partyId) {
-      setParty((current) => current.map((member) => (member.id === combatant.partyId ? { ...member, hp } : member)));
-      return;
+  const [healthId,setHealthId] = useState("");
+  const [effectId,setEffectId] = useState("");
+  const noticeRef = useRef<HTMLDivElement>(null);
+  const [shortcuts,setShortcuts] = useState(false);
+  const effectActor=order.find(a=>a.id===effectId);
+  const [areaOpen,setAreaOpen] = useState(false);
+  const healthActor = order.find(c=>c.id===healthId);
+  function canChange(actor:Combatant) {
+    const group = actor.side==="player"?settings.party:settings.enemies;
+    return group.stats.hp && group.hpControls;
+  }
+  function applyHealth(changes:HealthChange[]) {
+    const next = changeHealth(session,changes);
+    updateSession(()=>next);
+    if (next.phase !== session.phase) {
+      considerPlayedPrompt(next.enemies);
+      notify(next.phase==="ended"?"Wszyscy wrogowie pokonani":"Wznowiono walkę");
     }
-    const enemies = session.enemies.map((enemy) => (enemy.id === combatant.id ? { ...enemy, hp } : enemy));
-    if (finishIfWiped(enemies)) return;
-    updateSession((current) => ({
-      ...current,
-      enemies: current.enemies.map((enemy) => (enemy.id === combatant.id ? { ...enemy, hp } : enemy)),
-    }));
+    setHealthId("");
+    setAreaOpen(false);
+  }
+
+  function setCombatantHp(actor:Combatant,hp:number) {
+    applyHealth([{id:actor.id,hp}]);
+  }
+
+  function setEnemyInitiative(id:string, value:number | null) {
+    updateSession(current=>{
+      const group = current.enemies.find(enemy=>enemy.id===id)?.groupId;
+      return {...current,enemies:current.enemies.map(enemy=>
+        enemy.id===id || (group && enemy.groupId===group) ? {...enemy,initiative:value}:enemy)};
+    });
   }
 
   function rollEnemy(id: string) {
-    updateSession((current) => ({
-      ...current,
-      enemies: current.enemies.map((enemy) =>
-        enemy.id === id ? { ...enemy, initiative: rollD20() + enemy.initBonus } : enemy,
-      ),
-    }));
+    const actor = session.enemies.find(enemy=>enemy.id===id);
+    if(actor) setEnemyInitiative(id,rollD20()+actor.initBonus);
   }
 
   function rollEnemies() {
     updateSession((current) => ({
       ...current,
-      enemies: current.enemies.map((enemy) => ({
-        ...enemy,
-        initiative: rollD20() + enemy.initBonus,
-      })),
+      enemies: rollBatch(current.enemies,true),
     }));
     notify("Wylosowano inicjatywę");
   }
@@ -350,15 +464,18 @@ export default function App() {
   function startFight() {
     if (!canStart) return;
     const solo = party.length === 0;
+    const runId = uid("run");
     updateSession((current) => {
-      const enemies = current.enemies.map((enemy) =>
-        enemy.side === "npc" && enemy.initiative === null ? { ...enemy, initiative: rollD20() + enemy.initBonus } : enemy,
-      );
-      const nextOrder = livingThenDead(buildOrder(enemies, party, {}));
+      const enemies = rollBatch(current.enemies);
+      const nextOrder = livingThenDead(buildOrder(enemies, party, {}, current.tieOrder));
       return {
         ...current,
         enemies,
         phase: "fight",
+        roster: party,
+        encounterId: runId,
+        events: ["R1 · Rozpoczęcie potyczki"],
+        played: false,
         joined: {},
         turnsStarted: solo,
         turnId: solo ? (nextOrder.find((item) => item.hp > 0)?.id ?? null) : null,
@@ -367,17 +484,16 @@ export default function App() {
     });
     setBestiaryOpen(false);
     setJoinDraft({});
-    notify("Konflikt rozpoczęty");
+    setNavOpen(false);
+    notify(solo ? "Rozpoczęto walkę" : "Ustal inicjatywę graczy");
   }
 
   function beginTurns() {
     if (!fight || session.turnsStarted || !canBeginTurns) return;
-    const nextOrder = livingThenDead(buildOrder(session.enemies, party, session.joined));
-    updateSession({
-      turnsStarted: true,
-      turnId: nextOrder.find((item) => item.hp > 0)?.id ?? null,
-    });
-    notify(joinedCount === 1 ? "Walka z jednym graczem" : `W walce ${joinedCount} graczy`);
+    const nextOrder = livingThenDead(buildOrder(session.enemies, party, session.joined, session.tieOrder));
+    const first=nextOrder.find(item=>item.hp>0);
+    updateSession(current=>startRound({...current,turnsStarted:true,turnId:first?.id??null},first));
+    setToast("");
   }
 
   function endFight() {
@@ -388,28 +504,21 @@ export default function App() {
   }
 
   function returnToPrep() {
-    setParty((current) => current.map((member) => ({ ...member, hp: member.maxHp })));
-    updateSession((current) => ({
-      ...current,
-      phase: "prep",
-      turnId: null,
-      joined: {},
-      round: 1,
-      turnsStarted: false,
-      enemies: current.enemies.map((enemy) => ({
-        ...enemy,
-        hp: enemy.maxHp,
-        initiative: null,
-        loot: undefined,
+    updateSession(() => ({
+      ...blankSession(),
+      encounterName: session.encounterName,
+      enemies: session.enemies.map(enemy => ({
+        ...enemy, id: uid("enemy"), hp: enemy.maxHp, initiative: null, loot: undefined, skipped: undefined,
       })),
     }));
     setJoinDraft({});
     setPlayedPrompt(false);
     playedDeclined.current = false;
-    notify("Wrócono do przygotowania");
+    notify("Przygotowano nową kopię");
   }
 
   function encounterDirty() {
+    if (onBoard) return false;
     const saved = savedEncounterId ? gameSession.encounters.find((item) => item.id === savedEncounterId) : undefined;
     if (!saved) {
       return session.enemies.length > 0 || (session.encounterName.trim() !== "" && session.encounterName !== "Nowa potyczka");
@@ -418,12 +527,14 @@ export default function App() {
     if (saved.enemies.length !== session.enemies.length) return true;
     return saved.enemies.some((enemy, index) => {
       const current = session.enemies[index];
-      return !current || enemy.name !== current.name || enemy.maxHp !== current.maxHp || (enemy.side ?? "enemy") !== current.side;
+      return !current || enemy.name !== current.name || enemy.maxHp !== current.maxHp ||
+        enemy.ac !== current.ac || enemy.initBonus !== current.initBonus ||
+        (enemy.notes ?? "") !== (current.notes ?? "") || (enemy.side ?? "enemy") !== current.side;
     });
   }
 
   function beginNewEncounter() {
-    updateSession(blankSession());
+    updateSession(() => blankSession());
     setJoinDraft({});
     setPlayedPrompt(false);
     playedDeclined.current = false;
@@ -445,15 +556,15 @@ export default function App() {
 
   function requestOpenEncounter(campaignId: string, sessionId: string, encounterId: string) {
     if (campaignId === campaign.id && sessionId === gameSession.id && encounterId === savedEncounterId) {
-      openEncounter(campaignId, sessionId, encounterId);
+      setNavOpen(false);
       return;
     }
-    if (!encounterDirty() && session.phase === "prep") {
+    if (!encounterDirty()) {
       openEncounter(campaignId, sessionId, encounterId);
       return;
     }
     setPendingConfirm({
-      title: "Przełączenie potyczki porzuci niezapisany stan bieżącej walki albo przygotowania. Kontynuować?",
+      title: "Odrzucić niezapisane zmiany przygotowania?",
       confirmLabel: "Przełącz",
       onConfirm: () => openEncounter(campaignId, sessionId, encounterId),
     });
@@ -471,6 +582,8 @@ export default function App() {
       onConfirm: () => {
         patchStore((current) => ({
           ...current,
+          sessions: current.sessions[sessionId]?.encounterId === encounterId
+            ? {...current.sessions, [sessionId]: blankSession()} : current.sessions,
           campaigns: current.campaigns.map((item) =>
             item.id !== campaignId
               ? item
@@ -483,7 +596,6 @@ export default function App() {
           ),
         }));
         if (campaignId === campaign.id && sessionId === gameSession.id && savedEncounterId === encounterId) {
-          updateSession(blankSession());
           setJoinDraft({});
           setPlayedPrompt(false);
           playedDeclined.current = false;
@@ -503,91 +615,43 @@ export default function App() {
       notify("Nie udało się dobrać wrogów");
       return;
     }
-    const addedCounts = new Map<string, number>();
-    const added: Combatant[] = picks.map((monster) => {
-      const next = (addedCounts.get(monster.id) ?? 0) + 1;
-      addedCounts.set(monster.id, next);
-      const existing = session.enemies.filter((enemy) => enemy.monsterId === monster.id).length;
-      const total = picks.filter((item) => item.id === monster.id).length + existing;
-      const index = existing + next;
-      return {
+    const added: Combatant[] = [];
+    for (const monster of picks) {
+      added.push({
         id: uid("enemy"),
         side: "enemy",
-        name: total === 1 ? monster.name : `${monster.name} ${index}`,
+        name: nextName(monster.name,[...session.enemies,...added]),
         monsterId: monster.id,
         maxHp: monster.hp,
         hp: monster.hp,
         ac: monster.ac,
         dex: monster.dex,
         initBonus: dexMod(monster.dex),
-        initiative: null,
+        initiative: fight ? rollD20() + dexMod(monster.dex) : null,
         crLabel: monster.crLabel,
         xp: monster.xp,
         notes: "",
-      };
-    });
-    updateSession((current) => ({ ...current, enemies: [...current.enemies, ...added] }));
+      });
+    }
+    updateSession(current=>reinforce(current,added));
     notify(`Dodano ${added.length} losowych wrogów`);
-  }
-
-  function assignLoot(enemyId: string, dexterity: number | null) {
-    updateSession((current) => ({
-      ...current,
-      enemies: current.enemies.map((enemy) =>
-        enemy.id === enemyId && enemy.side !== "npc" && !enemy.loot
-          ? { ...enemy, loot: rollLoot(enemy.crLabel, dexterity) }
-          : enemy,
-      ),
-    }));
   }
 
   function advance(direction: 1 | -1) {
     if (!turnsOpen) return;
-    const result = direction === 1 ? nextTurnId(order, session.turnId) : prevTurnId(order, session.turnId);
-    updateSession((current) => ({
-      ...current,
-      turnId: result.turnId,
-      round: result.wrapped ? Math.max(1, (current.round || 1) + direction) : current.round || 1,
-    }));
-  }
-
-  function encounterSnapshot(id: string): SavedEncounter {
-    return {
-      id,
-      name: session.encounterName.trim() || "Potyczka bez nazwy",
-      savedAt: new Date().toISOString(),
-      enemies: session.enemies.map((enemy) => ({
-        monsterId: enemy.monsterId ?? "",
-        name: enemy.name,
-        maxHp: enemy.maxHp,
-        ac: enemy.ac,
-        dex: enemy.dex,
-        initBonus: enemy.initBonus,
-        crLabel: enemy.crLabel,
-        xp: enemy.xp,
-        side: enemy.side,
-        notes: enemy.notes,
-      })),
-    };
+    updateSession(current=>moveTurn(current,initiative,direction));
   }
 
   function saveEncounter() {
-    const existingId = savedEncounterId;
-    const existing = existingId ? gameSession.encounters.find((item) => item.id === existingId) : undefined;
-    const entry = {
-      ...encounterSnapshot(existingId ?? uid("fight")),
-      played: Boolean(existing?.played || session.played),
-    };
-    updateGameSession((current) => {
-      const index = current.encounters.findIndex((item) => item.id === entry.id);
-      if (index === -1) return { ...current, encounters: [entry, ...current.encounters] };
-      return {
-        ...current,
-        encounters: current.encounters.map((item) => (item.id === entry.id ? entry : item)),
-      };
-    });
-    updateSession({ encounterId: entry.id, encounterName: entry.name });
-    notify(existingId ? "Zaktualizowano potyczkę" : "Zapisano potyczkę");
+    const existingId = !onBoard ? savedEncounterId : null;
+    const entry = template(session, existingId ?? uid("template"));
+    updateGameSession(current => ({
+      ...current,
+      encounters: existingId ? current.encounters.map(item => item.id === existingId ? entry : item)
+        : [entry, ...current.encounters],
+    }));
+    if (!onBoard) updateSession({ encounterId: entry.id, encounterName: entry.name });
+    notify(existingId ? "Zaktualizowano szablon" : "Zapisano szablon");
   }
 
   function editEncounter() {
@@ -598,29 +662,15 @@ export default function App() {
   }
 
   function resetEncounter() {
-    setParty((current) => current.map((member) => ({ ...member, hp: member.maxHp })));
-    updateSession((current) => ({
-      ...current,
-      phase: "prep",
-      joined: {},
-      turnId: null,
-      round: 1,
-      turnsStarted: false,
-      enemies: current.enemies.map((enemy) => ({
-        ...enemy,
-        hp: enemy.maxHp,
-        initiative: null,
-        loot: undefined,
-      })),
-    }));
-    setJoinDraft({});
-    setPlayedPrompt(false);
-    playedDeclined.current = false;
-    notify("Zresetowano potyczkę");
+    setPendingConfirm({
+      title: "Przygotować nową kopię z pełnymi PW przeciwników? Zapisana rozgrywka pozostanie w katalogu.",
+      confirmLabel: "Rozegraj ponownie",
+      onConfirm: returnToPrep,
+    });
   }
 
   function addPartyMember() {
-    if (!partyForm.name.trim()) return;
+    if (!partyForm.name.trim() || !Number.isSafeInteger(partyForm.maxHp) || partyForm.maxHp<1) return;
     const member: PartyMember = {
       id: uid("pc"),
       name: partyForm.name.trim(),
@@ -709,6 +759,7 @@ export default function App() {
       id: uid("enemy"),
       side: enemy.side === "npc" ? "npc" : "enemy",
       name: enemy.name,
+      groupId: enemy.groupId,
       monsterId: enemy.monsterId || undefined,
       maxHp: enemy.maxHp,
       hp: enemy.maxHp,
@@ -725,7 +776,7 @@ export default function App() {
       ...current,
       sessions: {
         ...current.sessions,
-        [sessionId]: {
+        [sessionId]: saved.snapshot ?? {
           encounterId: saved.id,
           encounterName: saved.name,
           enemies,
@@ -764,12 +815,55 @@ export default function App() {
   const editingParty = editTarget?.kind === "party" ? party.find((item) => item.id === editTarget.id) : undefined;
   const editingCombatant = editTarget?.kind === "combatant" ? session.enemies.find((item) => item.id === editTarget.id) : undefined;
 
+  const [showDefeated, setShowDefeated] = useState(false);
+  const [collapseNav, setCollapseNav] = useState(false);
+  function rollingSaves(actor:Combatant) {
+    return actor.side==="player" && actor.hp<=0 && session.deathSaves && canChange(actor);
+  }
+  const defeatedCount = order.filter(item => item.hp <= 0 && !rollingSaves(item)).length;
+  const nextId = nextTurnId(initiative, session.turnId).turnId;
+  const upcoming = initiative.find(item => item.id === nextId);
+  const stage = ended ? 3 : fight && session.turnsStarted ? 2 : fight ? 1 : 0;
+
+  useEffect(() => {
+    setShowDefeated(false);
+    setRosterOpen(false);
+    setHistoryOpen(false);
+    setHealthId("");
+    setAreaOpen(false);
+    setEffectId("");
+    setSheetId("");
+    playedDeclined.current = false;
+    setJoinDraft({});
+    setPrepBestiaryOpen(true);
+    window.scrollTo(0, 0);
+  }, [gameSession.id, session.encounterId, stage]);
+
+  useEffect(()=>{
+    if (store.autoSheet && wide && turnsOpen) setSheetId(session.turnId ?? "");
+  },[store.autoSheet,wide,session.turnId,session.encounterId,turnsOpen]);
+  const shown = order.find(c=>c.id===sheetId);
+  const card = shown?.monsterId ? monsterById.get(shown.monsterId) : undefined;
+
+  function tieButtons(actor:Combatant) {
+    const index = initiative.indexOf(actor);
+    return [-1,1].map(delta=>{
+      const neighbor = initiative[index+delta];
+      if (!neighbor || neighbor.initiative !== actor.initiative) return null;
+      return <button key={delta} className="tie" aria-label={actor.name+(delta<0?" wcześniej":" później")} onClick={()=>{
+        const ids = initiative.map(c=>c.id);
+        [ids[index],ids[index+delta]]=[neighbor.id,actor.id];
+        updateSession({tieOrder:ids});
+      }}>{delta<0?"↑":"↓"}</button>;
+    });
+  }
+
   const bestiary = (
     <section className={`panel bestiary ${onBoard ? "drawer" : ""}`}>
       <div className="section-head spread">
         <div>
-          <h2>Glosariusz</h2>
-          <p>Kliknij nazwę, żeby zobaczyć kartę. Możesz dodać postać jako wroga albo NPC.</p>
+          <h2>Bestiariusz</h2>
+          {onBoard && !party.length && <p>Dodaj graczy, by ocenić trudność.</p>}
         </div>
         <div className="row-actions">
           <button type="button" onClick={addRandomEnemies} disabled={party.length === 0 || monsters.length === 0}>
@@ -786,8 +880,8 @@ export default function App() {
       </div>
       {loadError && <p className="error">{loadError}</p>}
       <div className="filters">
-        <input placeholder="Szukaj, np. kobold" value={query} onChange={(event) => setQuery(event.target.value)} />
-        <select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}>
+        <input aria-label="Szukaj w bestiariuszu" placeholder="Szukaj, np. kobold" value={query} onChange={(event) => setQuery(event.target.value)} />
+        <select aria-label="Typ stworzenia" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}>
           <option value="all">Wszystkie typy</option>
           {types.map((type) => (
             <option key={type} value={type}>
@@ -795,14 +889,23 @@ export default function App() {
             </option>
           ))}
         </select>
-        <select value={crFilter} onChange={(event) => setCrFilter(event.target.value)}>
-          <option value="all">Każde SW</option>
-          <option value="low">SW 0–1</option>
-          <option value="mid">SW 2–5</option>
-          <option value="high">SW 6–10</option>
-          <option value="epic">SW 11+</option>
+        <select aria-label="Lista stworzeń" value={collection} onChange={e=>setCollection(e.target.value)}>
+          <option value="">Wszystkie listy</option><option value="fav">★ Ulubione</option><option value="recent">Ostatnio dodane</option>
         </select>
-        <select value={difficultyFilter} onChange={(event) => setDifficultyFilter(event.target.value)}>
+        <select aria-label="Środowisko" value={habitat} onChange={e=>setHabitat(e.target.value)}>
+          <option value="">Środowisko</option>
+          {Object.keys(habitats).map(name=><option key={name}>{name}</option>)}
+          <option value="unknown">Bez danych</option>
+        </select>
+        <div className="cr-range">
+          <select aria-label="Minimalne SW" value={minCr} onChange={e=>setMinCr(e.target.value)}>
+            <option value="">SW od</option>{levels.map(([n,label])=><option key={n} value={n}>{label}</option>)}
+          </select>
+          <select aria-label="Maksymalne SW" value={maxCr} onChange={e=>setMaxCr(e.target.value)}>
+            <option value="">SW do</option>{levels.map(([n,label])=><option key={n} value={n}>{label}</option>)}
+          </select>
+        </div>
+        <select aria-label="Trudność" disabled={!party.length} value={difficultyFilter} onChange={(event) => setDifficultyFilter(event.target.value)}>
           <option value="all">Każda trudność</option>
           <option value="Trywialne">Trywialne</option>
           <option value="Łatwe">Łatwe</option>
@@ -811,39 +914,49 @@ export default function App() {
           <option value="Śmiertelne">Śmiertelne</option>
         </select>
       </div>
+      {habitat && <p className="muted">Środowiska to sugestie MG. Pozostałe stworzenia znajdziesz w „Bez danych”.</p>}
+      <div className="batch">
+        <label>Liczba<input type="number" min="1" max="99" value={quantity} onBlur={()=>setQuantity(String(count))} onChange={e=>setQuantity(e.target.value)} /></label>
+        <label>Inicjatywa<select value={rollMode} onChange={e=>setRollMode(e.target.value)}>
+          <option value="individual">Osobna</option><option value="shared">Wspólna</option><option value="manual">Ręczna</option>
+        </select></label>
+        {rollMode==="manual" && <label>Wynik<input type="number" value={manual} onChange={e=>setManual(e.target.value)} /></label>}
+      </div>
+      {!filtered.length && <p role="status">Brak wyników. Zmień listę lub filtry.</p>}
       <div className="monster-table-wrap">
         <table className="monster-table">
           <thead>
             <tr>
-              <th>Nazwa</th>
+              <th>Stworzenie</th>
               <th>SW</th>
-              <th>Trudność</th>
+              {party.length > 0 && <th className="difficulty-cell">Trudność</th>}
               <th>PW</th>
               <th>KP</th>
-              <th></th>
+              <th>Dodaj</th>
             </tr>
           </thead>
           <tbody>
             {filtered.map((monster) => (
               <tr key={monster.id}>
                 <td>
+                  <button className="favorite" aria-label={"Ulubione · "+monster.name} aria-pressed={!!store.favorites?.includes(monster.id)}
+                    onClick={()=>patchStore(current=>({...current, favorites:current.favorites?.includes(monster.id)
+                      ? current.favorites.filter(id=>id!==monster.id) : [...(current.favorites ?? []),monster.id]}))}>
+                    {store.favorites?.includes(monster.id) ? "★" : "☆"}</button>
                   <button type="button" className="linkish" onClick={() => setSelected(monster)}>
                     {monster.name}
                   </button>
                   <small>
-                    {sizeLabel(monster.size)} {typeLabel(monster.type)}
+                    {creatureLabel(monster.size, monster.type)}
                   </small>
                 </td>
                 <td>{monster.crLabel}</td>
-                <td>{monsterDifficulty(monster.xp, party)}</td>
+                {party.length > 0 && <td className="difficulty-cell">{monsterDifficulty(monster.xp, party)}</td>}
                 <td>{monster.hp}</td>
                 <td>{monster.ac}</td>
-                <td className="row-actions">
-                  <button type="button" onClick={() => addMonster(monster, 1)}>
-                    +1
-                  </button>
-                  <button type="button" className="ghost" onClick={() => addMonster(monster, 1, true)}>
-                    NPC
+                <td>
+                  <button type="button" aria-label={`Dodaj ${monster.name}`} disabled={rollMode==="manual" && !manual} onClick={() => addMonster(monster, count)}>
+                    +{count}
                   </button>
                 </td>
               </tr>
@@ -872,7 +985,7 @@ export default function App() {
           <input
             type="number"
             aria-label="PW"
-            value={customForm.hp}
+            required min={1} value={customForm.hp}
             onChange={(event) => setCustomForm({ ...customForm, hp: Number(event.target.value) })}
           />
         </label>
@@ -908,7 +1021,7 @@ export default function App() {
   );
 
   return (
-    <div className={`app shell ${onBoard ? "in-fight" : ""} layout-${settings.layout}`}>
+    <div className={`app shell ${collapseNav ? "nav-collapsed" : ""} ${onBoard ? "in-fight" : ""} layout-${settings.layout}`}>
       <NavTree
         campaigns={store.campaigns}
         activeCampaignId={campaign.id}
@@ -931,13 +1044,23 @@ export default function App() {
         onNewEncounter={requestNewEncounter}
       />
       <div className="workspace">
+      {conflict && <Modal label="Konflikt zapisu" close={()=>{}}>
+        <section className="catalog stage-panel">
+          <h2>Zapis zmienił się w innej karcie</h2>
+          <p>Wstrzymano zapis. Pobierz kopię tej karty przed wczytaniem najnowszych danych.</p>
+          <button onClick={exportBackup}>Pobierz kopię tej karty</button>
+          <button onClick={()=>location.reload()}>Wczytaj najnowszy zapis</button>
+        </section>
+      </Modal>}
+      {saveError && <p role="alert" className="error">Nie udało się zapisać lokalnie. Wyeksportuj kopię JSON przed zamknięciem strony.</p>}
+      {toast && <div className="toast" role="status">{toast}</div>}
       <header className="topbar">
         <button
           type="button"
           className="hamburger nav-toggle"
-          aria-label="Foldery kampanii"
-          aria-expanded={navOpen}
-          onClick={() => setNavOpen((open) => !open)}
+          aria-label="Kampanie"
+          aria-expanded={navOpen || (!onBoard && !collapseNav && window.innerWidth > 980)}
+          onClick={() => onBoard || window.innerWidth <= 980 ? setNavOpen(!navOpen) : setCollapseNav(!collapseNav)}
         >
           <span />
           <span />
@@ -951,44 +1074,47 @@ export default function App() {
           </p>
         </div>
         <div className="top-actions">
-          <span className={`phase-pill ${session.phase}`}>
-            {fight
-              ? `Konflikt · runda ${session.round || 1}`
-              : ended
-                ? `Walka zakończona · runda ${session.round || 1}`
-                : "Przygotowanie"}
-          </span>
+          <CampaignHistory campaign={campaign}/>
           <button type="button" className="ghost" onClick={() => setPartyOpen(true)}>
             Drużyna ({party.length})
           </button>
           <button type="button" className="ghost" onClick={() => setSettingsOpen(true)}>
             Ustawienia
           </button>
-          {(onBoard || !prepBestiaryOpen) && (
+          <input
+            ref={importInput}
+            className="file-input"
+            type="file"
+            accept="application/json,.json"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) void importBackup(file);
+            }}
+          />
+          {fight && (
             <button
               type="button"
               className="ghost"
               onClick={() => (onBoard ? setBestiaryOpen(true) : setPrepBestiaryOpen(true))}
             >
-              Glosariusz
+              Bestiariusz
             </button>
           )}
         </div>
       </header>
 
+      <Offline fight={fight} backup={exportBackup}/>
+      <nav className="steps" aria-label="Etapy potyczki">
+        {["Przygotowanie", "Inicjatywa", "Walka", "Podsumowanie"].map((label, index) =>
+          <span key={label} aria-current={index === stage ? "step" : undefined}>{label}</span>)}
+      </nav>
       {fight && turnsOpen && activeCombatant && (
-        <div className="turn-banner">
+        <div className="turn-banner" aria-live="polite">
           <span className="round-count">Runda {session.round || 1}</span>
-          <span>Tura</span>
+          <span>Teraz</span>
           <strong>{activeCombatant.name}</strong>
-        </div>
-      )}
-
-      {ended && (
-        <div className="turn-banner ended-banner">
-          <span className="round-count">Runda {session.round || 1}</span>
-          <span>Koniec</span>
-          <strong>Walka zakończona</strong>
+          {upcoming && <><span>Następny</span><b>{upcoming.name}</b></>}
         </div>
       )}
 
@@ -996,10 +1122,10 @@ export default function App() {
         <section className="party-bar">
           <div className="section-head">
             <h2>Drużyna kampanii</h2>
-            <p>Gracze zostają w kampanii. Ich inicjatywę uzupełnisz dopiero przy wejściu do konfliktu.</p>
+
           </div>
           <div className="party-stack">
-            {party.length === 0 && <p className="empty">Dodaj graczy w panelu Drużyna — zostaną przy tej kampanii.</p>}
+            {party.length === 0 && <p className="empty">Dodaj graczy w panelu „Drużyna”, by ocenić trudność, lub rozpocznij walkę samymi potworami.</p>}
             {party.map((member) => (
               <article
                 key={member.id}
@@ -1022,7 +1148,7 @@ export default function App() {
                   hp={member.hp}
                   maxHp={member.maxHp}
                   showHp={settings.party.stats.hp}
-                  showControls={settings.party.hpControls}
+                  showControls={false}
                   onChange={(hp) => setParty((current) => current.map((item) => (item.id === member.id ? { ...item, hp } : item)))}
                 />
                 <CardMenu>
@@ -1044,12 +1170,12 @@ export default function App() {
               <p>
                 {session.turnsStarted
                   ? "Ci gracze nie są w kolejce. Mogą dołączyć w trakcie walki."
-                  : "Dołącz graczy, którzy biorą udział. Wystarczy jeden. Inicjatywa nie przechodzi z poprzedniej potyczki."}
+                  : "Wpisz wyniki uczestników lub wybierz „Rzut”."}
               </p>
             </div>
             {!session.turnsStarted && (
               <button type="button" className="start" onClick={beginTurns} disabled={!canBeginTurns}>
-                Rozpocznij tury
+                Rozpocznij walkę
               </button>
             )}
           </div>
@@ -1075,12 +1201,17 @@ export default function App() {
                     <div className="join-row">
                       <input
                         type="number"
+                        onKeyDown={event => {
+                          if (event.key === "Enter" && event.currentTarget.value) joinPlayer(member, Number(event.currentTarget.value));
+                        }}
+                        aria-label={`Inicjatywa · ${member.name}`}
                         placeholder="Inicjatywa"
                         value={joinDraft[member.id] ?? ""}
                         onChange={(event) => setJoinDraft((draft) => ({ ...draft, [member.id]: event.target.value }))}
                       />
                       <button
                         type="button"
+                        disabled={!joinDraft[member.id]?.trim()}
                         onClick={() => {
                           const value = Number(joinDraft[member.id]);
                           if (Number.isFinite(value)) joinPlayer(member, value);
@@ -1107,26 +1238,21 @@ export default function App() {
         </section>
       )}
 
-      <main className={`layout ${onBoard || !prepBestiaryOpen ? "fight-layout" : ""}`}>
+      <main className={`layout ${card && wide && onBoard ? "with-sheet":""} ${onBoard || !prepBestiaryOpen ? "fight-layout" : ""}`}>
         {!onBoard && prepBestiaryOpen && bestiary}
 
-        <section className="panel encounter">
-          <div className="section-head spread">
-            <div>
-              <h2>
-                {fight ? (
-                  <>
-                    Kolejka inicjatywy <span className="round-inline">· Runda {session.round || 1}</span>
-                  </>
-                ) : ended ? (
-                  `Walka zakończona · runda ${session.round || 1}`
-                ) : (
-                  "Przygotowanie potyczki"
-                )}
-              </h2>
-              {!onBoard && (
+        <section className={`panel encounter ${onBoard ? "" : "prep-panel"}`}>
+          {!onBoard ? (
+            <>
+              <div className="prep-head">
+                <h2>Potyczka</h2>
+                <button type="button" className="start" onClick={startFight} disabled={!canStart}>
+                  {party.length ? "Przejdź do inicjatywy" : "Rozpocznij walkę"}
+                </button>
+              </div>
+              <div className="prep-toolbar">
                 <input
-                  className="encounter-name"
+                  aria-label="Nazwa potyczki" className="encounter-name"
                   value={session.encounterName}
                   onChange={(event) => updateSession({ encounterName: event.target.value })}
                   onKeyDown={(event) => {
@@ -1135,91 +1261,75 @@ export default function App() {
                     saveEncounter();
                   }}
                 />
-              )}
-            </div>
-            <div className="encounter-tools">
-              {onBoard && (
-                <input
-                  className="encounter-name"
-                  value={session.encounterName}
-                  onChange={(event) => updateSession({ encounterName: event.target.value })}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter") return;
-                    event.preventDefault();
-                    saveEncounter();
-                  }}
-                />
-              )}
-              {!onBoard && (
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={requestNewEncounter}
-                >
+                <button type="button" onClick={requestNewEncounter}>
                   Dodaj nową potyczkę
                 </button>
-              )}
-              {!onBoard && !prepBestiaryOpen && (
-                <button type="button" className="ghost" onClick={() => setPrepBestiaryOpen(true)}>
-                  Pokaż glosariusz
+                <button type="button" onClick={saveEncounter}>
+                  Zapisz szablon
                 </button>
-              )}
-              <button type="button" className="ghost" onClick={saveEncounter}>
-                Zapisz potyczkę
-              </button>
-              <button
-                type="button"
-                className="ghost"
-                onClick={editEncounter}
-                disabled={!savedEncounterId && session.enemies.length === 0 && session.encounterName.trim() === ""}
-              >
-                Edytuj potyczkę
-              </button>
-              <button
-                type="button"
-                className="ghost"
-                onClick={resetEncounter}
-                disabled={session.enemies.length === 0 && party.length === 0}
-              >
-                Resetuj potyczkę
-              </button>
-              {!onBoard && (
-                <>
-                  <button type="button" onClick={rollEnemies} disabled={session.enemies.length === 0}>
-                    Losuj inicjatywę
+              </div>
+              <div className="prep-toolbar">
+                {!prepBestiaryOpen && (
+                  <button type="button" className="ghost" onClick={() => setPrepBestiaryOpen(true)}>
+                    Pokaż bestiariusz
                   </button>
-                  <button type="button" className="start" onClick={startFight} disabled={!canStart}>
-                    Start konfliktu
-                  </button>
-                </>
-              )}
-              {ended && (
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={returnToPrep}
-                >
-                  Wróć do przygotowania
+                )}
+                <button type="button" onClick={rollEnemies} disabled={!session.enemies.length}>
+                  {enemiesReady ? "Przerzuć inicjatywę" : "Losuj inicjatywę"}
                 </button>
-              )}
+              </div>
+            </>
+          ) : (
+            <div className="queue-heading">
+              <h2>{fight ? "Kolejka inicjatywy" : session.encounterName}</h2>
+              {fight && <EncounterTools state={session} update={updateSession} add={()=>setBestiaryOpen(true)} end={endFight}/>}
+              {ended && cleared(session) && <button onClick={()=>{
+                updateSession({phase:"fight",waves:true,played:false,turnId:null});
+                setBestiaryOpen(true);
+              }}>Kontynuuj kolejną falą</button>}
+              {fight && <ScreenControl key={gameSession.id+":"+session.encounterId} session={session} order={order}
+                save={screen=>patchStore(current=>putSession(current,gameSession.id,{...current.sessions[gameSession.id],screen}))}/>}
+              {turnsOpen && <button onClick={()=>setAreaOpen(true)}>Obrażenia grupowe</button>}
+              {ended && <button onClick={returnToPrep}>Rozegraj ponownie</button>}
+              <details className="actions-menu">
+
+                <summary aria-label="Opcje potyczki">•••</summary>
+                <div>
+                  <button onClick={e=>{e.currentTarget.closest("details")?.removeAttribute("open");setShortcuts(true)}}>Skróty klawiaturowe</button>
+                  <label>Nazwa potyczki<input value={session.encounterName}
+                    onChange={event => updateSession({encounterName:event.target.value})} /></label>
+                  <label className="check-row"><input type="checkbox" checked={!!session.deathSaves}
+                    onChange={e=>updateSession({deathSaves:e.target.checked})}/>Rzuty przeciw śmierci graczy</label>
+                  {session.deathSaves && (!settings.party.stats.hp || !settings.party.hpControls) &&
+                    <small>Włącz widoczność i zmianę PW drużyny w ustawieniach, by śledzić rzuty.</small>}
+                  <button onClick={saveEncounter}>Zapisz szablon</button>
+                  <button onClick={editEncounter}>Edytuj jako kopię</button>
+                  {fight && <button onClick={resetEncounter}>Resetuj potyczkę</button>}
+                  {fight && <button className="text-danger" onClick={() => setPendingConfirm({
+                    title:"Zakończyć walkę i przejść do podsumowania?", confirmLabel:"Zakończ", onConfirm:endFight,
+                  })}>Zakończ walkę</button>}
+                </div>
+              </details>
             </div>
-          </div>
+          )}
 
           {!onBoard && (
-            <div className="encounter-meta">
-              <span>{foes.length} wrogów</span>
-              <span>{rawXp} PD</span>
-              <span>{difficultyLabel(adjustedXp, difficultyParty)}</span>
-              {foes.length > 0 && livingFoes.length === 0 && <span className="warn">Wrogowie są pokonani. Zresetuj potyczkę albo wróć do przygotowania.</span>}
-              {livingFoes.length > 0 && foes.some((enemy) => enemy.initiative === null) && <span className="warn">Najpierw wylosuj inicjatywę wrogów. NPC mogą wejść bez własnego rzutu.</span>}
-              {enemiesReady && <span>Po starcie do walki może wejść jeden gracz albo część drużyny.</span>}
-            </div>
+            <>
+              <div className="encounter-meta">
+                <span>{foes.length} wrogów</span>
+                <span>{rawXp} PD</span>
+                {party.length > 0 && <span className="difficulty">{difficultyLabel(adjustedXp, difficultyParty)}</span>}
+                {foes.length > 0 && livingFoes.length === 0 && <span className="warn">Wrogowie są pokonani. Zresetuj potyczkę albo wróć do przygotowania.</span>}
+              </div>
+              {livingFoes.length > 0 && !enemiesReady && <p className="prep-note">Brakujące wyniki wrogów wylosujemy automatycznie.</p>}
+              {session.enemies.length > 0 && !foes.length && <p className="warn">Do rozpoczęcia walki potrzebujesz wroga.</p>}
+            </>
           )}
 
           {!onBoard && (
             <div className={`card-stack ${settings.layout === "tiles" ? "tile-grid" : ""}`}>
               {session.enemies.length === 0 && (
-                <p className="empty">Pusta potyczka. Zapisz ją teraz i uzupełnij przeciwników później albo dodaj ich z glosariusza.</p>
+                <p className="empty">Dodaj przeciwnika z bestiariusza, aby rozpocząć.</p>
               )}
               {session.enemies.map((enemy) => (
                 <CombatCard
@@ -1231,12 +1341,7 @@ export default function App() {
                   prep
                   onOpen={(monster) => setSelected(monster)}
                   onHp={(hp) => setCombatantHp(enemy, hp)}
-                  onInitiative={(value) =>
-                    updateSession((current) => ({
-                      ...current,
-                      enemies: current.enemies.map((item) => (item.id === enemy.id ? { ...item, initiative: value } : item)),
-                    }))
-                  }
+                  onInitiative={value=>setEnemyInitiative(enemy.id,value)}
                   onReroll={() => rollEnemy(enemy.id)}
                   onEdit={() => setEditTarget({ kind: "combatant", id: enemy.id })}
                   onToggleNpc={() =>
@@ -1259,9 +1364,6 @@ export default function App() {
                       enemies: current.enemies.filter((item) => item.id !== enemy.id),
                     }))
                   }
-                  lootReady={lootReady && enemy.side !== "npc" && enemy.hp <= 0}
-                  onLootSkip={() => assignLoot(enemy.id, null)}
-                  onLootRoll={(dexterity) => assignLoot(enemy.id, dexterity)}
                 />
               ))}
             </div>
@@ -1275,7 +1377,7 @@ export default function App() {
                   <li key={combatant.id} className={`${combatant.side} ${combatant.hp <= 0 ? "dead" : ""}`}>
                     <span>{combatant.hp <= 0 ? "☠" : combatant.initiative}</span>
                     <strong>{combatant.name}</strong>
-                    <em>{roleLabel(combatant.side)}</em>
+                    <em>{tieButtons(combatant)} {roleLabel(combatant.side)}</em>
                   </li>
                 ))}
               </ol>
@@ -1284,6 +1386,15 @@ export default function App() {
 
           {onBoard && (
             <>
+            {ended && <>
+              <LootPanel key={session.encounterId} session={session} update={updateSession}
+                monsters={monsterById} rules={campaign.lootRules ?? standardRules} saveRules={lootRules=>updateCampaign({lootRules})} />
+              <button className="ghost roster-toggle" aria-expanded={rosterOpen} onClick={()=>setRosterOpen(!rosterOpen)}>
+                {rosterOpen ? "Ukryj uczestników" : "Uczestnicy i przywracanie postaci"} ({order.length})
+              </button>
+            </>}
+            {(fight || rosterOpen) && <>
+            {fight && <div ref={noticeRef}><Reminders state={session} update={next=>updateSession(()=>next)} /></div>}
             <div className="initiative-head" aria-hidden="true">
               <span>Inic.</span>
               <span>Uczestnik</span>
@@ -1294,7 +1405,7 @@ export default function App() {
               <span />
             </div>
             <ol className="card-stack initiative-list initiative-table">
-              {order.map((combatant) => (
+              {order.filter(c => ended || showDefeated || c.hp > 0 || rollingSaves(c)).map((combatant) => (
                 <li key={combatant.id}>
                   <CombatCard
                     combatant={combatant}
@@ -1302,7 +1413,18 @@ export default function App() {
                     row
                     settings={settings}
                     monster={combatant.monsterId ? monsterById.get(combatant.monsterId) : undefined}
-                    onOpen={(monster) => setSelected(monster)}
+                    onOpen={() => setSheetId(combatant.id)}
+                    extra={<>
+                      {tieButtons(combatant)}
+                      {fight && <button className="effect-add" aria-label={"Efekty · "+combatant.name} onClick={()=>setEffectId(combatant.id)}>+ Efekt</button>}
+                      {session.effects?.filter(e=>e.target===combatant.id).map(e=>
+                        <button className="effect-chip" key={e.id} title={descriptions[e.name]} onClick={()=>setEffectId(combatant.id)}>
+                          {e.name==="Własny efekt"?e.note:e.name}{e.timing!=="manual" && e.mode==="duration"?" · "+e.remaining:""}
+                        </button>)}
+                    </>}
+                    temp={session.tempHp?.[combatant.id]}
+                    onDamage={damage=>applyHealth([{id:combatant.id,damage}])}
+                    onHealth={()=>setHealthId(combatant.id)}
                     onHp={(hp) => setCombatantHp(combatant, hp)}
                     onInitiative={(value) => {
                       if (combatant.side === "player" && combatant.partyId && value !== null) {
@@ -1310,12 +1432,7 @@ export default function App() {
                         if (member) joinPlayer(member, value);
                         return;
                       }
-                      updateSession((current) => ({
-                        ...current,
-                        enemies: current.enemies.map((item) =>
-                          item.id === combatant.id ? { ...item, initiative: value } : item,
-                        ),
-                      }));
+                      setEnemyInitiative(combatant.id,value);
                     }}
                     onReroll={() => {
                       if (combatant.side === "player" && combatant.partyId) {
@@ -1329,20 +1446,35 @@ export default function App() {
                       if (combatant.side === "player" && combatant.partyId) setEditTarget({ kind: "party", id: combatant.partyId });
                       else setEditTarget({ kind: "combatant", id: combatant.id });
                     }}
-                    lootReady={lootReady && combatant.side !== "npc" && combatant.side !== "player" && combatant.hp <= 0}
-                    onLootSkip={() => assignLoot(combatant.id, null)}
-                    onLootRoll={(dexterity) => assignLoot(combatant.id, dexterity)}
                   />
+                  {rollingSaves(combatant) &&
+                    <DeathSaves actor={combatant} session={session} update={updateSession} />}
                 </li>
               ))}
             </ol>
-            {fight && (
-              <div className="queue-footer">
-                <button type="button" className="ghost" onClick={endFight}>
-                  Zakończ walkę
-                </button>
+            </>}
+            {fight && defeatedCount > 0 && <button className="ghost fallen" aria-expanded={showDefeated}
+              onClick={() => setShowDefeated(!showDefeated)}>{showDefeated ? "▾" : "▸"} Pokonani ({defeatedCount})</button>}
+            {historyOpen && (
+              <Modal label="Historia walki" close={() => setHistoryOpen(false)}>
+              <section className="event-log catalog">
+                <button onClick={() => setHistoryOpen(false)}>Zamknij</button>
+                <h3>Historia walki</h3>
+                <ol>{session.events?.map((event, i) => <li key={i}>{event}</li>)}</ol>
+              </section>
+              </Modal>
+            )}
+            <div className="queue-footer">
+              <div className="row-actions">
+                <button disabled={!session.undo?.length} onClick={() => rewind("undo")}>Cofnij</button>
+                <button disabled={!session.redo?.length} onClick={() => rewind("redo")}>Ponów</button>
+                <button aria-expanded={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>Historia</button>
+              </div>
+              {turnsOpen && !!session.reminders?.length && <button className="notice-jump" onClick={()=>noticeRef.current?.scrollIntoView({block:"center"})}>
+                Przypomnienia ({session.reminders.length})
+              </button>}
+              {turnsOpen && <>
                 <div className="queue-footer-turns">
-                  <span className="round-count">Runda {session.round || 1}</span>
                   <button type="button" className="ghost" onClick={() => advance(-1)} disabled={!turnsOpen}>
                     Poprzednia tura
                   </button>
@@ -1350,28 +1482,38 @@ export default function App() {
                     Następna tura
                   </button>
                 </div>
-              </div>
-            )}
+              </>}
+            </div>
             </>
           )}
         </section>
+        {onBoard && shown && card && <MonsterSheet key={shown.id} actor={shown.name} inline={wide} monster={card}
+          current={{hp:settings.enemies.stats.hp?shown.hp:undefined, maxHp:shown.maxHp,
+            ac:settings.enemies.stats.ac?shown.ac:undefined,temp:session.tempHp?.[shown.id]}}
+          notes={shown.notes} onNotes={notes=>updateSession({enemies:session.enemies.map(c=>c.id===shown.id?{...c,notes}:c)})}
+          onClose={()=>setSheetId("")} onAdd={n=>addMonster(card,n)} />}
       </main>
 
       {onBoard && bestiaryOpen && (
-        <div className="sheet-backdrop" onClick={() => setBestiaryOpen(false)}>
+        <Modal label="Bestiariusz" close={() => setBestiaryOpen(false)}>
           <div onClick={(event) => event.stopPropagation()}>{bestiary}</div>
-        </div>
+        </Modal>
       )}
 
-      {toast && (
-        <div className="toast" role="status">
-          {toast}
-        </div>
-      )}
 
+
+      {shortcuts && <Modal label="Skróty klawiaturowe" close={()=>setShortcuts(false)}>
+        <section className="catalog"><header><h2>Skróty</h2><button onClick={()=>setShortcuts(false)}>Zamknij</button></header>
+          <p>N — następna tura · P — poprzednia tura</p><p>Ctrl / ⌘ + Z — cofnij · dodaj Shift, aby ponowić</p>
+          <p>? — lista skrótów · Esc — zamknij okno</p>
+          <small>Poprzednia tura przesuwa tylko kolejkę. Użyj cofania, aby odtworzyć wygasły efekt.</small>
+        </section></Modal>}
+      {effectActor && <EffectsEditor state={session} actor={effectActor} order={order} close={()=>setEffectId("")} update={next=>updateSession(()=>next)} />}
+      {healthActor && <HealthEditor actor={healthActor} temp={session.tempHp?.[healthId]??0} close={()=>setHealthId("")} apply={applyHealth}/>}
+      {areaOpen && <AreaDamage targets={order.filter(c=>c.hp>0 && canChange(c))} session={session} close={()=>setAreaOpen(false)} apply={applyHealth}/>}
       {pendingConfirm && (
-        <div className="sheet-backdrop">
-          <div className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="pending-confirm-title">
+        <Modal label="Potwierdzenie" close={() => setPendingConfirm(null)}>
+          <div className="confirm-dialog" aria-labelledby="pending-confirm-title">
             <p id="pending-confirm-title">{pendingConfirm.title}</p>
             <div className="confirm-actions">
               <button type="button" className="ghost" onClick={() => setPendingConfirm(null)}>
@@ -1390,12 +1532,12 @@ export default function App() {
               </button>
             </div>
           </div>
-        </div>
+        </Modal>
       )}
 
       {playedPrompt && (
-        <div className="sheet-backdrop">
-          <div className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="played-prompt-title">
+        <Modal label="Oznaczenie wyniku" close={() => declinePlayedPrompt()}>
+          <div className="confirm-dialog" aria-labelledby="played-prompt-title">
             <p id="played-prompt-title">Czy oznaczyć potyczkę jako rozegraną?</p>
             <div className="confirm-actions">
               <button type="button" className="ghost" onClick={declinePlayedPrompt}>
@@ -1406,7 +1548,7 @@ export default function App() {
               </button>
             </div>
           </div>
-        </div>
+        </Modal>
       )}
 
       {selected && (
@@ -1419,10 +1561,10 @@ export default function App() {
       )}
 
       {partyOpen && (
-        <div className="sheet-backdrop" onClick={() => setPartyOpen(false)}>
+        <Modal label="Drużyna" close={() => setPartyOpen(false)}>
           <aside className="catalog" onClick={(event) => event.stopPropagation()}>
             <header>
-              <h2>Drużyna · {campaign.name}</h2>
+              <h2>Drużyna · {onBoard ? "tylko ta walka" : campaign.name}</h2>
               <button type="button" className="ghost" onClick={() => setPartyOpen(false)}>
                 Zamknij
               </button>
@@ -1445,7 +1587,7 @@ export default function App() {
                   PW
                   <input
                     type="number"
-                    value={partyForm.maxHp}
+                    required min={1} value={partyForm.maxHp}
                     onChange={(event) => setPartyForm({ ...partyForm, maxHp: Number(event.target.value) })}
                   />
                 </label>
@@ -1489,14 +1631,14 @@ export default function App() {
                   onChange={(event) => setPartyForm({ ...partyForm, notes: event.target.value })}
                 />
               </label>
-              <button type="submit">Dodaj do kampanii</button>
+              <button type="submit">{onBoard ? "Dodaj do tej walki" : "Dodaj do kampanii"}</button>
             </form>
           </aside>
-        </div>
+        </Modal>
       )}
 
       {settingsOpen && (
-        <div className="sheet-backdrop" onClick={() => setSettingsOpen(false)}>
+        <Modal label="Ustawienia" close={() => setSettingsOpen(false)}>
           <aside className="catalog" onClick={(event) => event.stopPropagation()}>
             <header>
               <h2>Ustawienia</h2>
@@ -1504,6 +1646,13 @@ export default function App() {
                 Zamknij
               </button>
             </header>
+            <div className="row-actions">
+              <button onClick={exportBackup}>Eksportuj JSON</button>
+              <button onClick={() => {setSettingsOpen(false); importInput.current?.click();}}>Importuj JSON</button>
+            </div>
+            <label className="check-row"><input type="checkbox" checked={!!store.autoSheet}
+              onChange={e=>patchStore(current=>({...current,autoSheet:e.target.checked}))}/>Automatycznie pokazuj kartę w turze potwora na szerokim ekranie</label>
+            <p className="muted">Dane są przechowywane lokalnie w tej przeglądarce.</p>
             <div className="tabs">
               <button type="button" className={settingsTab === "party" ? "start" : "ghost"} onClick={() => setSettingsTab("party")}>
                 Drużyna
@@ -1606,11 +1755,11 @@ export default function App() {
               Przywróć domyślne
             </button>
           </aside>
-        </div>
+        </Modal>
       )}
 
       {(editingParty || editingCombatant) && (
-        <div className="sheet-backdrop" onClick={() => setEditTarget(null)}>
+        <Modal label="Edycja postaci" close={() => setEditTarget(null)}>
           <aside className="catalog" onClick={(event) => event.stopPropagation()}>
             <header>
               <h2>Edycja postaci</h2>
@@ -1670,7 +1819,7 @@ export default function App() {
                           : item,
                       ),
                     }));
-                    if (patch.hp !== undefined || patch.maxHp !== undefined) considerPlayedPrompt(enemies);
+                    if (!session.waves && (patch.hp !== undefined || patch.maxHp !== undefined)) considerPlayedPrompt(enemies);
                   }}
                 />
                 <label className="check-row">
@@ -1697,7 +1846,7 @@ export default function App() {
               </>
             )}
           </aside>
-        </div>
+        </Modal>
       )}
       </div>
     </div>
@@ -1778,11 +1927,11 @@ function EditForm({
       <div className="mini-grid">
         <label>
           Max PW
-          <input type="number" value={maxHp} onChange={(event) => onChange({ maxHp: Number(event.target.value) })} />
+          <input type="number" min={1} value={maxHp} onChange={e=>{if(e.target.validity.valid && Number.isSafeInteger(e.target.valueAsNumber)) onChange({maxHp:e.target.valueAsNumber})}} />
         </label>
         <label>
           Aktualne PW
-          <input type="number" value={hp} onChange={(event) => onChange({ hp: Number(event.target.value) })} />
+          <input type="number" min={0} max={maxHp} value={hp} onChange={e=>{if(e.target.validity.valid && Number.isSafeInteger(e.target.valueAsNumber)) onChange({hp:e.target.valueAsNumber})}} />
         </label>
         <label>
           KP
@@ -1814,6 +1963,8 @@ function EditForm({
 }
 
 function CombatCard({
+  temp, onDamage, onHealth,
+  extra,
   combatant,
   active,
   settings,
@@ -1827,14 +1978,15 @@ function CombatCard({
   onEdit,
   onToggleNpc,
   onRemove,
-  lootReady = false,
-  onLootSkip,
-  onLootRoll,
 }: {
   combatant: Combatant;
   active: boolean;
   settings: Settings;
   monster?: Monster;
+  temp?:number;
+  onDamage?:(amount:number)=>void;
+  onHealth?:()=>void;
+  extra?: ReactNode;
   prep?: boolean;
   row?: boolean;
   onOpen: (monster: Monster) => void;
@@ -1844,9 +1996,6 @@ function CombatCard({
   onEdit: () => void;
   onToggleNpc?: () => void;
   onRemove?: () => void;
-  lootReady?: boolean;
-  onLootSkip?: () => void;
-  onLootRoll?: (dexterity: number) => void;
 }) {
   const dead = combatant.hp <= 0;
   const group = combatant.side === "player" ? settings.party : settings.enemies;
@@ -1873,11 +2022,11 @@ function CombatCard({
         value={combatant.initiative ?? ""}
         onChange={(event) => {
           const value = event.target.value;
-          onInitiative(value === "" ? null : Number(value));
+          if (!row || value !== "") onInitiative(value === "" ? null : Number(value));
         }}
       />
       <button type="button" className="ghost" onClick={onReroll}>
-        Przerzut
+        {combatant.groupId ? "Przerzut grupy" : "Przerzut"}
       </button>
       <button
         type="button"
@@ -1909,7 +2058,7 @@ function CombatCard({
 
   return (
     <article
-      className={`combat-card ${row ? "combat-row" : ""} ${combatant.side} ${active ? "active" : ""} ${dead ? "defeated" : ""} ${lootReady ? "lootable" : ""}`}
+      className={`combat-card ${row ? "combat-row" : ""} ${prep ? "prep-card" : ""} ${combatant.side} ${active ? "active" : ""} ${dead ? "defeated" : ""}`}
       style={{
         ...(!row && combatant.color ? { borderColor: combatant.color } : {}),
         ["--card-accent" as string]: combatant.color || (combatant.side === "player" ? "var(--ally)" : combatant.side === "npc" ? "var(--npc)" : "var(--enemy)"),
@@ -1929,6 +2078,7 @@ function CombatCard({
                 <strong>{combatant.name}</strong>
               )}
               {active && <span className="turn-flag">Tura</span>}
+              {extra}
             </div>
             {combatant.notes && <small>{combatant.notes}</small>}
           </div>
@@ -1938,11 +2088,11 @@ function CombatCard({
           >
             {roleLabel(combatant.side)}
           </span>
-          <span className="stat-cell">{showAc ? combatant.ac : "—"}</span>
+          <span className="stat-cell ac-cell">{showAc ? combatant.ac : "—"}</span>
           {showHp ? (
-            <HpControls hp={combatant.hp} maxHp={combatant.maxHp} showHp={showHp} mode="readout" onChange={onHp} />
+            <HpControls hp={combatant.hp} maxHp={combatant.maxHp} showHp={showHp} temp={temp} mode="readout" onChange={onHp} />
           ) : (
-            <span className="stat-cell">—</span>
+            <span className="stat-cell missing-hp">—</span>
           )}
           <div className="hp-change">
             <HpControls
@@ -1950,7 +2100,7 @@ function CombatCard({
               maxHp={combatant.maxHp}
               showHp={showHp}
               showControls={group.hpControls}
-              mode="controls"
+              mode="controls" onDamage={onDamage} onEdit={onHealth}
               onChange={onHp}
             />
           </div>
@@ -1968,9 +2118,6 @@ function CombatCard({
             </button>
             {menuOpen && <div className="card-menu-panel">{tools}</div>}
           </div>
-          {lootReady && onLootSkip && onLootRoll && (
-            <LootPanel loot={combatant.loot} onSkip={onLootSkip} onRoll={onLootRoll} />
-          )}
         </>
       ) : (
         <>
@@ -2016,12 +2163,9 @@ function CombatCard({
             hp={combatant.hp}
             maxHp={combatant.maxHp}
             showHp={showHp}
-            showControls={group.hpControls}
+            showControls={false}
             onChange={onHp}
           />
-          {lootReady && onLootSkip && onLootRoll && (
-            <LootPanel loot={combatant.loot} onSkip={onLootSkip} onRoll={onLootRoll} />
-          )}
         </>
       )}
     </article>

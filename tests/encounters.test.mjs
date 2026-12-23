@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {blankSession,serializeStore,parseStoreBackup} from '../src/lib/storage.ts';
+import {putSession,travel,record} from '../src/lib/history.ts';
+import {campaignHistory,reinforce,cleared} from '../src/lib/encounters.ts';
+import {moveTurn} from '../src/lib/effects.ts';
+import {changeHealth} from '../src/lib/health.ts';
+const enemy={id:'a',side:'enemy',name:'Goblin',hp:7,maxHp:7,initiative:21,xp:50};
+const boss={...enemy,id:'b',name:'Mag',initiative:16};
+const state={...blankSession(),phase:'fight',turnsStarted:true,waves:true,turnId:'a',enemies:[enemy],encounterId:'run'};
+const store={campaigns:[{id:'c',name:'C',party:[],sessions:[{id:'s',name:'S',encounters:[]}]}],sessions:{}};
+const hit=(s,id,damage)=>record(s,changeHealth(s,[{id,damage}]));
+test('Kolejna fala kontynuuje walkę po wczytaniu bez rozliczenia pierwszej',()=>{
+ const first=hit(state,'a',20);
+ assert.equal(first.phase,'fight');
+ assert.ok(cleared(first));
+ const second=reinforce(first,[boss]);
+ const saved=parseStoreBackup(serializeStore(putSession(store,'s',second)));
+ const live=saved.sessions.s;
+ assert.deepEqual([live.wave,live.round,live.turnId,live.enemies.length],[2,2,'b',2]);
+ assert.equal(campaignHistory(saved.campaigns[0]).runs.length,0);
+ assert.equal(reinforce(live,[{...boss,id:'d'}]).wave,2);
+});
+test('Leże po remisie 20, legenda po cudzej turze, cofanie i ponowienie',()=>{
+ const order=[enemy,{...enemy,initiative:20,id:'c'},boss];
+ const s={...state,enemies:order,legendary:'b',lair:true};
+ const before=moveTurn(s,order,1);
+ assert.equal(before.reminders.length,1);
+ const after=record(before,moveTurn(before,order,1));
+ assert.equal(after.turnId,'b');
+ assert.match(after.reminders.at(-1).text,/Akcja leża/);
+ assert.equal(travel(after,'undo').reminders.length,1);
+ assert.deepEqual(moveTurn(after,order,1).reminders,after.reminders);
+});
+test('Historia uwzględnia cofnięcia, nadmiar obrażeń i różne rozegrania',()=>{
+ const start=hit({...state,tempHp:{a:2}},'a',4);
+ const heal=record(start,changeHealth(start,[{id:'a',hp:6}]));
+ const next=hit(travel(hit(heal,'a',1),'undo'),'a',100);
+ const ended={...next,phase:'ended',rewards:[{label:'sz',kind:'coin',quantity:11}]};
+ const saved=putSession(putSession(store,'s',ended),'s',ended);
+ const history=campaignHistory(saved.campaigns[0]);
+ assert.deepEqual([history.xp,history.damage,history.healing,history.loot.money[0].amount],[50,8,1,11]);
+ const replay=putSession(saved,'s',{...ended,encounterId:'repeat'});
+ assert.equal(campaignHistory(replay.campaigns[0]).xp,100);
+});
+
+test('Odbiór etapów 2–4 przez trzy rundy, wznowienie, dwadzieścia postaci i przerzut',async()=>{
+  const {buildOrder}=await import('../src/lib/combat.ts');
+  const {addEffect}=await import('../src/lib/effects.ts');
+  const {distribute,playerList}=await import('../src/lib/loot.ts');
+  const {publicView}=await import('../src/lib/screen.ts');
+  const roster=Array.from({length:4},(_,i)=>({id:'p'+i,hp:12,maxHp:12,name:'Mira '+i,initBonus:1}));
+  const joined=Object.fromEntries(roster.map((p,i)=>[p.id,19-i]));
+  const goblins=Array.from({length:6},(_,i)=>({...enemy,id:'g'+i,name:'Goblin '+i,initiative:12,groupId:'g'}));
+  const order=s=>buildOrder(s.enemies,s.roster,s.joined);
+  let live={...state,roster,joined,turnId:'player-p0',enemies:[...goblins,boss],waves:false,
+    screen:{actors:{b:{visible:true,alias:'Cień'}},effects:['e']}};
+  live=addEffect(live,{id:'e',name:'Koncentracja',target:'b',source:'b',anchor:'b',timing:'manual',note:'Sekret',mode:'duration',remaining:1});
+  for(let i=0;i<33;i++) live=moveTurn(live,order(live),1);
+  assert.equal(live.round,4);
+  live=hit(live,'b',2);
+  const reopen=s=>parseStoreBackup(serializeStore(putSession(store,'s',s))).campaigns[0].sessions[0].encounters[0].snapshot;
+  live=reopen(live);
+  assert.equal(live.reminders.length,1);
+  assert.deepEqual(publicView(live,order(live)).rows,[{active:false,name:'Cień',health:'Ranny',effects:['Koncentracja']}]);
+  live=reinforce(live,Array.from({length:9},(_,i)=>({...enemy,id:'w'+i,name:'Wilk '+i})));
+  assert.equal(order(live).length,20);
+  const result=record(live,changeHealth(live,live.enemies.map(a=>({id:a.id,damage:100}))));
+  assert.equal(result.phase,'ended');
+  assert.equal(travel(result,'undo').phase,'fight');
+  let enemies=distribute(result.enemies,false,()=>({label:'Pochodnia'}));
+  enemies[0].loot.locked=true;
+  enemies=distribute(enemies,true,()=>({label:'Mapa'}));
+  const saved=reopen({...result,enemies});
+  assert.equal(playerList(saved),'Łup drużyny\n1 × Pochodnia\n15 × Mapa');
+});

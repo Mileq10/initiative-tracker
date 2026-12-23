@@ -64,6 +64,11 @@ export type Side = "enemy" | "player" | "npc";
 export type LootQuality = "weak" | "normal" | "good";
 
 export type LootResult = {
+  kind?: "item" | "coin" | "empty";
+  quantity?: number;
+  test?: string;
+  locked?: boolean;
+  edited?: boolean;
   label: string;
   detail: string;
   quality: LootQuality;
@@ -71,6 +76,7 @@ export type LootResult = {
 };
 
 export type Combatant = {
+  groupId?: string;
   id: string;
   side: Side;
   name: string;
@@ -87,14 +93,17 @@ export type Combatant = {
   color?: string;
   notes?: string;
   loot?: LootResult;
+  skipped?: boolean;
 };
 
 export type SavedEncounter = {
+  snapshot?: Session;
   id: string;
   name: string;
   savedAt: string;
   played?: boolean;
   enemies: Array<{
+    groupId?: string;
     monsterId: string;
     name: string;
     maxHp: number;
@@ -115,6 +124,7 @@ export type GameSession = {
 };
 
 export type Campaign = {
+  lootRules?: LootRules;
   id: string;
   name: string;
   party: PartyMember[];
@@ -141,6 +151,27 @@ export const DEFAULT_SETTINGS: Settings = {
 export type Phase = "prep" | "fight" | "ended";
 
 export type Session = {
+  stats?: {damage:number;healing:number};
+  waves?: boolean;
+  wave?: number;
+  legendary?: string;
+  lair?: boolean;
+  lairRound?: number;
+  screen?: {actors: Record<string,{visible:boolean;alias:string}>; effects:string[]};
+  hoard?: LootResult[];
+  hoardCr?: string;
+  rewards?: LootResult[];
+  shares?: number;
+  effects?: Effect[];
+  reminders?: Reminder[];
+  tempHp?: Record<string,number>;
+  saves?: Record<string,{success:number; failure:number}>;
+  deathSaves?: boolean;
+  tieOrder?: string[];
+  roster?: PartyMember[];
+  events?: string[];
+  undo?: Session[];
+  redo?: Session[];
   encounterId: string | null;
   encounterName: string;
   enemies: Combatant[];
@@ -160,3 +191,26 @@ export function formatMod(score: number): string {
   const mod = abilityMod(score);
   return mod >= 0 ? `+${mod}` : `${mod}`;
 }
+
+export type Effect = {
+  id: string;
+  target: string;
+  source: string;
+  name: string;
+  note: string;
+  timing: "manual" | "start" | "end";
+  anchor: string;
+  mode: "duration" | "save" | "periodic";
+  remaining: number;
+  lastRound?: number;
+};
+
+export type Reminder = {
+  text: string;
+  effectId?: string;
+};
+
+export type LootRules = {
+  profile: "poor" | "standard" | "generous" | "magic";
+  tables: { scope: string; quality: LootQuality | "any"; entries: string[] }[];
+};

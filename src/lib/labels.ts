@@ -5,7 +5,8 @@ export const TYPE_PL: Record<string, string> = {
   construct: "konstrukt",
   dragon: "smok",
   elemental: "żywiołak",
-  fey: "fey",
+  fey: "istota baśniowa",
+  "swarm of Tiny beasts": "rój malutkich bestii",
   fiend: "czart",
   giant: "olbrzym",
   humanoid: "humanoid",
@@ -30,4 +31,11 @@ export function typeLabel(type: string): string {
 
 export function sizeLabel(size: string): string {
   return SIZE_PL[size] ?? size;
+}
+
+export function creatureLabel(size: string, type: string) {
+  let adjective = sizeLabel(size);
+  if (type === "beast" || type === "plant" || type === "fey") adjective = adjective.replace(/ni$/, "nia").replace(/[yi]$/, "a");
+  if (type === "aberration") adjective = adjective.replace(/y$/, "e").replace(/i$/, "ie");
+  return adjective + " " + typeLabel(type);
 }

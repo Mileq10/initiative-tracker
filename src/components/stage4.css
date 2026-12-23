@@ -1,0 +1,32 @@
+.stage-panel { display:grid; gap:14px; align-content:start; overflow-wrap:anywhere; }
+.stage-panel p,.stage-panel h3 { margin:0; }
+.stage-panel small,.tv small { color:var(--muted); }
+.stage-panel header,.stage-actions,.screen-line { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.stage-panel header,.screen-line { justify-content:space-between; }
+.screen-line { border-top:1px solid var(--line); padding-top:10px; }
+.screen-line input:not([type=checkbox]) { max-width:100%; width:14em; }
+.stage-link { padding:9px 14px; border-radius:6px; background:var(--active); color:#18140e; font-weight:700; text-decoration:none; }
+.tv { margin:auto; padding:4vw; max-width:1500px; }
+.tv h1 { font-size:clamp(28px,4vw,70px); }
+.tv ol { list-style:none; padding:0; display:grid; gap:8px; }
+.tv li { display:grid; grid-template-columns:4em 1fr auto; align-items:center; gap:12px; background:#201c18; border-left:5px solid var(--line); font-size:clamp(18px,2.1vw,38px); padding:0.6em; overflow-wrap:anywhere; }
+.tv li[aria-current] { color:var(--active); background:#342b1a; border-color:currentColor; }
+.tv small { display:block; }
+.tv li span { font-size:.8em; }
+@media(max-width:600px){.tv li{grid-template-columns:3em 1fr}.tv li span{grid-column:2}}
+.wave-banner { flex:1 0 100%; padding:12px; border-left:3px solid var(--active); background:#30271b; }
+.wave-banner strong { margin-right:auto; }
+.run-detail { border-top:1px solid var(--line); padding-top:10px; }
+.run-detail summary { cursor:pointer; color:var(--active); margin-bottom:8px; }
+.stage-panel select { width:100%; min-width:0; }
+.stage-panel>* { min-width:0; }
+.offline-bar { display:flex; gap:4px 12px; align-items:center; flex-wrap:wrap; font-size:14px; color:var(--muted); margin:4px 0 8px; }
+.offline-bar button { padding:3px 8px; font-size:14px; }
+.offline-bar [role=status] { color:var(--ink); }
+.storage-panel { margin:10vh auto; width:min(580px,94%); padding:22px; background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow-wrap:anywhere; }
+.storage-panel h2 { color:var(--active); }
+.storage-panel button, .storage-panel label { display:block; margin-top:14px; white-space:normal; }
+.storage-panel input { display:block; margin-top:8px; max-width:100%; }
+.alias-form { flex:1 0 100%; min-width:0; }
+.alias-form input { flex:1 1 11em; min-width:0; }
+.screen-line > small { min-width:0; }
