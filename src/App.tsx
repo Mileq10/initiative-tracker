@@ -1,16 +1,19 @@
+import {hasDraft,renameFolder} from "./lib/folders";
+import { encounterView, stageLabels, type Stage } from "./lib/stages";
+import { settlement } from "./lib/loot";
 import {Offline} from "./components/Offline";
 import {CampaignHistory,EncounterTools} from "./components/Encounters";
 import {cleared,reinforce,startRound} from "./lib/encounters";
 import { ScreenControl } from "./components/Screen";
 import { standardRules } from "./lib/treasure";
 import {EffectsEditor, Reminders} from "./components/Effects";
-import {moveTurn, descriptions} from "./lib/effects";
+import {moveTurn} from "./lib/effects";
 import { AreaDamage, HealthEditor, DeathSaves } from "./components/Health";
 import { changeHealth, type HealthChange } from "./lib/health";
 import { habitats, matches, nextName, rollBatch } from "./lib/bestiary";
 import { Modal } from "./components/Modal";
 import { putSession, record, template, travel } from "./lib/history";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { HpControls } from "./components/HpControls";
 import { LootPanel } from "./components/LootPanel";
 import { MonsterSheet } from "./components/MonsterSheet";
@@ -117,6 +120,21 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
   const fight = session.phase === "fight";
   const ended = session.phase === "ended";
   const onBoard = fight || ended;
+  const [selectedStage, setSelectedStage] = useState<Stage | null>(null);
+  const { stage, view, preparing, initiativeEditor, board, combat } = encounterView(session, selectedStage);
+
+  function navigate(next: Stage) {
+    if (next === view) return;
+    setSelectedStage(next === stage ? null : next);
+    setSheetId("");
+    setBestiaryOpen(false);
+    setNavOpen(false);
+    setToast("");
+  }
+
+  useLayoutEffect(() => {
+    setSelectedStage(null);
+  }, [gameSession.id, session.encounterId, stage]);
 
   useEffect(() => {
     fetch(`${import.meta.env.BASE_URL}monsters.json`)
@@ -147,7 +165,7 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
   }
 
   useEffect(() => {
-    if (!onBoard || pendingConfirm || historyOpen || selected || partyOpen || settingsOpen || editTarget || bestiaryOpen || playedPrompt) return;
+    if (!board || pendingConfirm || historyOpen || selected || partyOpen || settingsOpen || editTarget || bestiaryOpen || playedPrompt) return;
     function shortcut(event: KeyboardEvent) {
       if (event.repeat || navOpen || document.querySelector("dialog[open],details[open],.card-menu-panel")) return;
       if (event.target instanceof Element && event.target.closest("input,textarea,select,[contenteditable]")) return;
@@ -258,7 +276,7 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
   const enemiesReady = foes.length > 0 && foes.every((enemy) => enemy.initiative !== null) && livingFoes.length > 0;
   const canStart = session.phase === "prep" && livingFoes.length > 0;
   const canBeginTurns = party.length === 0 || joinedCount > 0;
-  const turnsOpen = fight && Boolean(session.turnsStarted) && !(session.waves && cleared(session));
+  const turnsOpen = combat && !(session.waves && cleared(session));
   const [rosterOpen,setRosterOpen] = useState(false);
 
   const difficultyParty =
@@ -402,10 +420,10 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
   }
 
   const [healthId,setHealthId] = useState("");
-  const [effectId,setEffectId] = useState("");
+  const [effectEditor,setEffectEditor] = useState<{actor:string; selected?:string} | null>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
   const [shortcuts,setShortcuts] = useState(false);
-  const effectActor=order.find(a=>a.id===effectId);
+  const effectActor=order.find(a=>a.id===effectEditor?.actor);
   const [areaOpen,setAreaOpen] = useState(false);
   const healthActor = order.find(c=>c.id===healthId);
   function canChange(actor:Combatant) {
@@ -463,12 +481,13 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
 
   function startFight() {
     if (!canStart) return;
-    const solo = party.length === 0;
+    const startTurns = canBeginTurns;
     const runId = uid("run");
     updateSession((current) => {
       const enemies = rollBatch(current.enemies);
-      const nextOrder = livingThenDead(buildOrder(enemies, party, {}, current.tieOrder));
-      return {
+      const nextOrder = livingThenDead(buildOrder(enemies, party, current.joined, current.tieOrder));
+      const first = nextOrder.find(item => item.hp > 0);
+      const next: Session = {
         ...current,
         enemies,
         phase: "fight",
@@ -476,16 +495,16 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
         encounterId: runId,
         events: ["R1 · Rozpoczęcie potyczki"],
         played: false,
-        joined: {},
-        turnsStarted: solo,
-        turnId: solo ? (nextOrder.find((item) => item.hp > 0)?.id ?? null) : null,
+        turnsStarted: startTurns,
+        turnId: startTurns ? first?.id ?? null : null,
         round: 1,
       };
+      return startTurns ? startRound(next, first) : next;
     });
     setBestiaryOpen(false);
     setJoinDraft({});
     setNavOpen(false);
-    notify(solo ? "Rozpoczęto walkę" : "Ustal inicjatywę graczy");
+    notify(startTurns ? "Rozpoczęto walkę" : "Ustal inicjatywę graczy");
   }
 
   function beginTurns() {
@@ -517,22 +536,6 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
     notify("Przygotowano nową kopię");
   }
 
-  function encounterDirty() {
-    if (onBoard) return false;
-    const saved = savedEncounterId ? gameSession.encounters.find((item) => item.id === savedEncounterId) : undefined;
-    if (!saved) {
-      return session.enemies.length > 0 || (session.encounterName.trim() !== "" && session.encounterName !== "Nowa potyczka");
-    }
-    if (saved.name !== session.encounterName) return true;
-    if (saved.enemies.length !== session.enemies.length) return true;
-    return saved.enemies.some((enemy, index) => {
-      const current = session.enemies[index];
-      return !current || enemy.name !== current.name || enemy.maxHp !== current.maxHp ||
-        enemy.ac !== current.ac || enemy.initBonus !== current.initBonus ||
-        (enemy.notes ?? "") !== (current.notes ?? "") || (enemy.side ?? "enemy") !== current.side;
-    });
-  }
-
   function beginNewEncounter() {
     updateSession(() => blankSession());
     setJoinDraft({});
@@ -543,7 +546,7 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
   }
 
   function requestNewEncounter() {
-    if (!encounterDirty()) {
+    if (!hasDraft(session,gameSession)) {
       beginNewEncounter();
       return;
     }
@@ -559,12 +562,14 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
       setNavOpen(false);
       return;
     }
-    if (!encounterDirty()) {
+    const target = store.campaigns.find(c=>c.id===campaignId)?.sessions.find(g=>g.id===sessionId);
+    if (!target) return;
+    if (!hasDraft(store.sessions[sessionId],target)) {
       openEncounter(campaignId, sessionId, encounterId);
       return;
     }
     setPendingConfirm({
-      title: "Odrzucić niezapisane zmiany przygotowania?",
+      title: `Odrzucić zmiany przygotowania w sesji „${target.name}”?`,
       confirmLabel: "Przełącz",
       onConfirm: () => openEncounter(campaignId, sessionId, encounterId),
     });
@@ -727,16 +732,6 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
     notify(`Utworzono ${created.name}`);
   }
 
-  function selectCampaign(id: string) {
-    const next = store.campaigns.find((item) => item.id === id);
-    if (!next) return;
-    patchStore((current) => ({
-      ...current,
-      activeCampaignId: id,
-      activeSessionId: next.sessions[0]?.id ?? current.activeSessionId,
-    }));
-  }
-
   function selectSession(campaignId: string, sessionId: string) {
     patchStore((current) => ({
       ...current,
@@ -823,7 +818,13 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
   const defeatedCount = order.filter(item => item.hp <= 0 && !rollingSaves(item)).length;
   const nextId = nextTurnId(initiative, session.turnId).turnId;
   const upcoming = initiative.find(item => item.id === nextId);
-  const stage = ended ? 3 : fight && session.turnsStarted ? 2 : fight ? 1 : 0;
+  const result = settlement(session);
+  const needsFoe = !fight && !livingFoes.length;
+  const startAction = needsFoe
+    ? <button onClick={() => navigate(0)}>Dodaj przeciwnika</button>
+    : !canBeginTurns
+      ? <button onClick={() => navigate(1)}>Przejdź do inicjatywy</button>
+      : <button className="start" onClick={fight ? beginTurns : startFight}>Rozpocznij walkę</button>;
 
   useEffect(() => {
     setShowDefeated(false);
@@ -831,7 +832,7 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
     setHistoryOpen(false);
     setHealthId("");
     setAreaOpen(false);
-    setEffectId("");
+    setEffectEditor(null);
     setSheetId("");
     playedDeclined.current = false;
     setJoinDraft({});
@@ -859,11 +860,11 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
   }
 
   const bestiary = (
-    <section className={`panel bestiary ${onBoard ? "drawer" : ""}`}>
+    <section className={`panel bestiary ${!preparing ? "drawer" : ""}`}>
       <div className="section-head spread">
         <div>
           <h2>Bestiariusz</h2>
-          {onBoard && !party.length && <p>Dodaj graczy, by ocenić trudność.</p>}
+          {!preparing && !party.length && <p>Dodaj graczy, by ocenić trudność.</p>}
         </div>
         <div className="row-actions">
           <button type="button" onClick={addRandomEnemies} disabled={party.length === 0 || monsters.length === 0}>
@@ -872,7 +873,7 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
           <button
             type="button"
             className="ghost"
-            onClick={() => (onBoard ? setBestiaryOpen(false) : setPrepBestiaryOpen(false))}
+            onClick={() => (!preparing ? setBestiaryOpen(false) : setPrepBestiaryOpen(false))}
           >
             Schowaj
           </button>
@@ -1026,21 +1027,17 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
         campaigns={store.campaigns}
         activeCampaignId={campaign.id}
         activeSessionId={gameSession.id}
-        activeEncounterId={savedEncounterId}
-        activeEncounterName={session.encounterName}
+        live={store.sessions}
+        onRename={(cid,sid,name)=>patchStore(current=>({
+          ...current,campaigns:renameFolder(current.campaigns,cid,sid,name)
+        }))}
         open={navOpen}
         onClose={() => setNavOpen(false)}
-        onSelectCampaign={selectCampaign}
         onSelectSession={selectSession}
         onLoadEncounter={requestOpenEncounter}
         onDeleteEncounter={requestDeleteEncounter}
         onAddCampaign={addCampaign}
         onAddSession={addGameSession}
-        activeEncounterPlayed={
-          savedEncounterId
-            ? Boolean(gameSession.encounters.find((item) => item.id === savedEncounterId)?.played)
-            : Boolean(session.played)
-        }
         onNewEncounter={requestNewEncounter}
       />
       <div className="workspace">
@@ -1092,11 +1089,13 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
               if (file) void importBackup(file);
             }}
           />
-          {fight && (
+              {fight && <ScreenControl key={gameSession.id+":"+session.encounterId} session={session} order={order}
+                save={screen=>patchStore(current=>putSession(current,gameSession.id,{...current.sessions[gameSession.id],screen}))}/>}
+          {fight && !preparing && (
             <button
               type="button"
               className="ghost"
-              onClick={() => (onBoard ? setBestiaryOpen(true) : setPrepBestiaryOpen(true))}
+              onClick={() => setBestiaryOpen(true)}
             >
               Bestiariusz
             </button>
@@ -1106,9 +1105,14 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
 
       <Offline fight={fight} backup={exportBackup}/>
       <nav className="steps" aria-label="Etapy potyczki">
-        {["Przygotowanie", "Inicjatywa", "Walka", "Podsumowanie"].map((label, index) =>
-          <span key={label} aria-current={index === stage ? "step" : undefined}>{label}</span>)}
+        {stageLabels.map((label, index) =>
+          <button type="button" key={label} aria-current={index === view ? "page" : undefined}
+            onClick={() => navigate(index as Stage)}>{label}</button>)}
       </nav>
+      {view !== stage && <div className="stage-status" role="status">
+        <span>{ended ? "Walka zakończona" : stage === 2 ? `Runda ${session.round} · ${activeCombatant?.name ?? "Przerwa"}` : stageLabels[stage]}</span>
+        <button onClick={() => navigate(stage)}>{["Wróć do przygotowania", "Wróć do inicjatywy", "Wróć do walki", "Wróć do podsumowania"][stage]}</button>
+      </div>}
       {fight && turnsOpen && activeCombatant && (
         <div className="turn-banner" aria-live="polite">
           <span className="round-count">Runda {session.round || 1}</span>
@@ -1118,10 +1122,10 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
         </div>
       )}
 
-      {!onBoard && (
+      {preparing && (
         <section className="party-bar">
           <div className="section-head">
-            <h2>Drużyna kampanii</h2>
+            <h2>{fight ? "Drużyna tej walki" : "Drużyna kampanii"}</h2>
 
           </div>
           <div className="party-stack">
@@ -1162,26 +1166,21 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
         </section>
       )}
 
-      {fight && (!session.turnsStarted || waitingPlayers.length > 0) && (
+      {((initiativeEditor && party.length > 0) || (combat && waitingPlayers.length > 0)) && (
         <section className="party-bar conflict-join">
           <div className="section-head spread">
             <div>
-              <h2>{session.turnsStarted ? "Gracze poza walką" : "Inicjatywa drużyny"}</h2>
+              <h2>{combat ? "Gracze poza walką" : "Inicjatywa drużyny"}</h2>
               <p>
-                {session.turnsStarted
+                {combat
                   ? "Ci gracze nie są w kolejce. Mogą dołączyć w trakcie walki."
                   : "Wpisz wyniki uczestników lub wybierz „Rzut”."}
               </p>
             </div>
-            {!session.turnsStarted && (
-              <button type="button" className="start" onClick={beginTurns} disabled={!canBeginTurns}>
-                Rozpocznij walkę
-              </button>
-            )}
           </div>
-          {!session.turnsStarted && !canBeginTurns && <p className="warn">Dołącz przynajmniej jednego gracza, żeby zacząć tury.</p>}
+          {initiativeEditor && !canBeginTurns && <p className="warn">Dołącz przynajmniej jednego gracza, żeby zacząć tury.</p>}
           <div className="party-stack">
-            {(session.turnsStarted ? waitingPlayers : party).map((member) => {
+            {(combat ? waitingPlayers : party).map((member) => {
               const joined = session.joined[member.id];
               return (
                 <article
@@ -1238,17 +1237,17 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
         </section>
       )}
 
-      <main className={`layout ${card && wide && onBoard ? "with-sheet":""} ${onBoard || !prepBestiaryOpen ? "fight-layout" : ""}`}>
-        {!onBoard && prepBestiaryOpen && bestiary}
+      <main className={`layout ${card && wide && onBoard ? "with-sheet":""} ${!preparing || !prepBestiaryOpen ? "fight-layout" : ""}`}>
+        {preparing && prepBestiaryOpen && bestiary}
 
-        <section className={`panel encounter ${onBoard ? "" : "prep-panel"}`}>
-          {!onBoard ? (
+        <section className={`panel encounter ${preparing ? "prep-panel" : ""}`}>
+          {preparing ? (
             <>
               <div className="prep-head">
                 <h2>Potyczka</h2>
-                <button type="button" className="start" onClick={startFight} disabled={!canStart}>
-                  {party.length ? "Przejdź do inicjatywy" : "Rozpocznij walkę"}
-                </button>
+                {!fight && <button type="button" className="start" onClick={startFight} disabled={!canStart}>
+                  {canBeginTurns ? "Rozpocznij walkę" : "Przejdź do inicjatywy"}
+                </button>}
               </div>
               <div className="prep-toolbar">
                 <input
@@ -1261,9 +1260,9 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
                     saveEncounter();
                   }}
                 />
-                <button type="button" onClick={requestNewEncounter}>
+                {!fight && <button type="button" onClick={requestNewEncounter}>
                   Dodaj nową potyczkę
-                </button>
+                </button>}
                 <button type="button" onClick={saveEncounter}>
                   Zapisz szablon
                 </button>
@@ -1274,12 +1273,12 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
                     Pokaż bestiariusz
                   </button>
                 )}
-                <button type="button" onClick={rollEnemies} disabled={!session.enemies.length}>
+                {!fight && <button type="button" onClick={rollEnemies} disabled={!session.enemies.length}>
                   {enemiesReady ? "Przerzuć inicjatywę" : "Losuj inicjatywę"}
-                </button>
+                </button>}
               </div>
             </>
-          ) : (
+          ) : board ? (
             <div className="queue-heading">
               <h2>{fight ? "Kolejka inicjatywy" : session.encounterName}</h2>
               {fight && <EncounterTools state={session} update={updateSession} add={()=>setBestiaryOpen(true)} end={endFight}/>}
@@ -1287,8 +1286,6 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
                 updateSession({phase:"fight",waves:true,played:false,turnId:null});
                 setBestiaryOpen(true);
               }}>Kontynuuj kolejną falą</button>}
-              {fight && <ScreenControl key={gameSession.id+":"+session.encounterId} session={session} order={order}
-                save={screen=>patchStore(current=>putSession(current,gameSession.id,{...current.sessions[gameSession.id],screen}))}/>}
               {turnsOpen && <button onClick={()=>setAreaOpen(true)}>Obrażenia grupowe</button>}
               {ended && <button onClick={returnToPrep}>Rozegraj ponownie</button>}
               <details className="actions-menu">
@@ -1311,9 +1308,61 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
                 </div>
               </details>
             </div>
+          ) : initiativeEditor ? (
+            <>
+              <div className="queue-heading">
+                <h2>Kolejka inicjatywy</h2>
+                {!fight && session.enemies.length > 0 && <button onClick={rollEnemies}>
+                  {enemiesReady ? "Przerzuć inicjatywę" : "Losuj inicjatywę"}
+                </button>}
+                {stage !== 2 && (needsFoe || canBeginTurns) && startAction}
+              </div>
+              {needsFoe && <p>Dodaj żywego przeciwnika w przygotowaniu.</p>}
+              {session.enemies.some(actor => actor.initiative === null) && <p>Brakujące wyniki przeciwników zostaną wylosowane przy starcie.</p>}
+              <ol className="stage-order">
+                {[...order, ...session.enemies.filter(actor => actor.initiative === null)].map(actor => {
+                  const member = party.find(item => item.id === actor.partyId);
+                  return <li key={actor.id}>
+                    <input type="number" aria-label={`Inicjatywa · ${actor.name}`} value={actor.initiative ?? ""}
+                      onChange={event => {
+                        const value = event.target.value;
+                        if (!value && (fight || member)) return;
+                        if (member) joinPlayer(member, Number(value));
+                        else setEnemyInitiative(actor.id, value ? Number(value) : null);
+                      }}/>
+                    <strong>{actor.name}</strong>
+                    {tieButtons(actor)}
+                    <button onClick={() => member ? joinPlayer(member, rollD20() + member.initBonus) : rollEnemy(actor.id)}>
+                      {actor.groupId ? "Przerzut grupy" : "Rzut"}
+                    </button>
+                  </li>;
+                })}
+              </ol>
+            </>
+          ) : (
+            <>
+              <div className="queue-heading">
+                <h2>{stageLabels[view]} · {ended ? "Walka zakończona" : stage === 2 ? "Walka trwa" : "Przed walką"}</h2>
+                {ended ? <button onClick={returnToPrep}>Przygotuj kopię</button>
+                  : stage !== 2 ? startAction
+                  : <button onClick={() => setPendingConfirm({
+                      title:"Zakończyć walkę i przejść do podsumowania?", confirmLabel:"Zakończ", onConfirm:endFight,
+                    })}>Zakończ walkę</button>}
+              </div>
+              {view === 3 ? <>
+                <p>Pokonani wrogowie · {result.defeated.length} z {foes.length} · {result.xp} XP</p>
+                <p>Losowanie łupu będzie dostępne po zakończeniu walki.</p>
+              </> : <>
+                {!ended && <p>{needsFoe ? "Najpierw dodaj przeciwnika." : !canBeginTurns ? "Dołącz gracza do kolejki w zakładce Inicjatywa." : "Możesz rozpocząć pierwszą rundę."}</p>}
+                <ol className="stage-order">
+                  {(view === 0 ? [...party, ...session.enemies] : [...order, ...session.enemies.filter(actor => actor.initiative === null)]).map(actor =>
+                    <li key={actor.id}>{view !== 0 && "initiative" in actor && <b>{actor.initiative ?? "—"}</b>}{actor.name}</li>)}
+                </ol>
+              </>}
+            </>
           )}
 
-          {!onBoard && (
+          {preparing && (
             <>
               <div className="encounter-meta">
                 <span>{foes.length} wrogów</span>
@@ -1326,7 +1375,7 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
             </>
           )}
 
-          {!onBoard && (
+          {preparing && (
             <div className={`card-stack ${settings.layout === "tiles" ? "tile-grid" : ""}`}>
               {session.enemies.length === 0 && (
                 <p className="empty">Dodaj przeciwnika z bestiariusza, aby rozpocząć.</p>
@@ -1358,7 +1407,7 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
                       ),
                     }))
                   }
-                  onRemove={() =>
+                  onRemove={fight ? undefined : () =>
                     updateSession((current) => ({
                       ...current,
                       enemies: current.enemies.filter((item) => item.id !== enemy.id),
@@ -1369,7 +1418,7 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
             </div>
           )}
 
-          {!onBoard && order.length > 0 && (
+          {preparing && order.length > 0 && (
             <div className="order-preview">
               <h3>Podgląd kolejki</h3>
               <ol>
@@ -1384,11 +1433,13 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
             </div>
           )}
 
-          {onBoard && (
-            <>
-            {ended && <>
+          {ended && <div hidden={!board}>
               <LootPanel key={session.encounterId} session={session} update={updateSession}
                 monsters={monsterById} rules={campaign.lootRules ?? standardRules} saveRules={lootRules=>updateCampaign({lootRules})} />
+          </div>}
+          {board && (
+            <>
+            {ended && <>
               <button className="ghost roster-toggle" aria-expanded={rosterOpen} onClick={()=>setRosterOpen(!rosterOpen)}>
                 {rosterOpen ? "Ukryj uczestników" : "Uczestnicy i przywracanie postaci"} ({order.length})
               </button>
@@ -1416,9 +1467,9 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
                     onOpen={() => setSheetId(combatant.id)}
                     extra={<>
                       {tieButtons(combatant)}
-                      {fight && <button className="effect-add" aria-label={"Efekty · "+combatant.name} onClick={()=>setEffectId(combatant.id)}>+ Efekt</button>}
+                      {fight && <button className="effect-add" aria-label={"Efekty · "+combatant.name} onClick={()=>setEffectEditor({actor:combatant.id})}>+ Efekt</button>}
                       {session.effects?.filter(e=>e.target===combatant.id).map(e=>
-                        <button className="effect-chip" key={e.id} title={descriptions[e.name]} onClick={()=>setEffectId(combatant.id)}>
+                        <button className="effect-chip" key={e.id} title="Pokaż opis efektu" aria-haspopup="dialog" onClick={()=>setEffectEditor({actor:combatant.id, selected:e.id})}>
                           {e.name==="Własny efekt"?e.note:e.name}{e.timing!=="manual" && e.mode==="duration"?" · "+e.remaining:""}
                         </button>)}
                     </>}
@@ -1508,7 +1559,7 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
           <p>? — lista skrótów · Esc — zamknij okno</p>
           <small>Poprzednia tura przesuwa tylko kolejkę. Użyj cofania, aby odtworzyć wygasły efekt.</small>
         </section></Modal>}
-      {effectActor && <EffectsEditor state={session} actor={effectActor} order={order} close={()=>setEffectId("")} update={next=>updateSession(()=>next)} />}
+      {effectActor && <EffectsEditor selected={effectEditor?.selected} state={session} actor={effectActor} order={order} close={()=>setEffectEditor(null)} update={next=>updateSession(()=>next)} />}
       {healthActor && <HealthEditor actor={healthActor} temp={session.tempHp?.[healthId]??0} close={()=>setHealthId("")} apply={applyHealth}/>}
       {areaOpen && <AreaDamage targets={order.filter(c=>c.hp>0 && canChange(c))} session={session} close={()=>setAreaOpen(false)} apply={applyHealth}/>}
       {pendingConfirm && (
@@ -2022,7 +2073,7 @@ function CombatCard({
         value={combatant.initiative ?? ""}
         onChange={(event) => {
           const value = event.target.value;
-          if (!row || value !== "") onInitiative(value === "" ? null : Number(value));
+          if ((!row && onRemove) || value !== "") onInitiative(value === "" ? null : Number(value));
         }}
       />
       <button type="button" className="ghost" onClick={onReroll}>

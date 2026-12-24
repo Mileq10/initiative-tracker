@@ -1,3 +1,4 @@
+import { concentrationDC } from "./conditions.ts";
 import type { Combatant, PartyMember, Session } from "../types.ts";
 
 export type HealthChange = {id:string; damage?:number; hp?:number; temp?:number};
@@ -15,7 +16,7 @@ export function changeHealth(session:Session, changes:HealthChange[]):Session {
     if (!edit) return actor;
     const concentration=session.effects?.find(e=>e.target===id && e.name==="Koncentracja");
     if (concentration && (edit.damage??0)>0) {
-      reminders.push({effectId:concentration.id,text:actor.name+" · sprawdź koncentrację po "+edit.damage+" obr."});
+      reminders.push({effectId:concentration.id,text:actor.name+" · sprawdź koncentrację po "+edit.damage+" obr. · Kondycja ST "+concentrationDC(edit.damage!)});
     }
     const result = damagePreview(actor.hp,tempHp[id] ?? 0,edit.damage ?? 0);
     const hp = Math.min(actor.maxHp,Math.max(0,edit.hp ?? result.hp));

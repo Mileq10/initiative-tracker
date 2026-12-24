@@ -2,6 +2,12 @@
 
 Aplikacja dla MG: przygotowanie walki, baza potworów SRD i prowadzenie inicjatywy przy stole.
 
+## Zakładki potyczki
+
+Klikaj nazwy etapów, by zmieniać widok. W trakcie walki możesz dodać wrogów w „Przygotowaniu” i poprawić kolejność w „Inicjatywie”. Powrót do „Walki” zachowuje bieżącą turę. Skróty N i P działają tylko w tym widoku.
+
+„Podsumowanie” pokazuje pokonanych wrogów i XP. Łup można losować po zakończeniu walki. Wtedy wcześniejsze zakładki służą do podglądu. Po odświeżeniu aplikacja otwiera rzeczywisty etap potyczki.
+
 ## Uruchomienie
 
 ```bash
@@ -81,3 +87,15 @@ Przed sesją otwórz wersję produkcyjną przez HTTPS lub na komputerze lokalnym
 Aplikacja przechowuje interfejs, bestiariusz i tabele łupu w pamięci podręcznej. Bez sieci mogą być używane czcionki systemowe. Zapisy pozostają w profilu przeglądarki. Przed zmianą urządzenia lub czyszczeniem danych witryny wybierz „Kopia JSON”. Kopia zawiera też prywatne informacje MG. Przywracanie znajduje się w ustawieniach.
 
 Nową wersję zastosuj poza walką po zamknięciu pozostałych okien trackera. Do testów lokalnych użyj `npm run build` i `npm run preview`, a następnie otwórz ścieżkę `/initiative-tracker/`. Serwer deweloperski nie instaluje pamięci podręcznej offline.
+
+## Zasady efektów
+
+Kliknij znacznik stanu przy postaci, aby przeczytać zasady. Przed dodaniem efektu możesz je też sprawdzić w polu „Stan”. Opisy są dostępne offline i służą jako pomoc dla MG. Modyfikatory rzutów i skutki stanów rozpatruje MG.
+
+Polskie skróty zasad opracowano na podstawie [System Reference Document 5.1](https://media.wizards.com/2023/downloads/dnd/SRD_CC_v5.1.pdf) autorstwa Wizards of the Coast LLC, dostępnego na [licencji CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Tekst przetłumaczono, skrócono i uzupełniono o wskazówki do gry.
+
+## Panel kampanii
+
+Kliknij nazwę kampanii lub strzałkę przy sesji, aby przeglądać foldery. Kliknięcie nazwy sesji otwiera jej ostatni stan. Ołówek zmienia nazwę kampanii lub sesji. Wyszukiwarka obejmuje całą hierarchię i pomija polskie znaki.
+
+Każda sesja ma własne bieżące przygotowanie. Przed zastąpieniem szkicu inną potyczką aplikacja prosi o potwierdzenie. Aby zachować kilka przygotowanych potyczek w tej samej sesji, użyj „Zapisz szablon”.

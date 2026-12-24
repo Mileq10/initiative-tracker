@@ -1,194 +1,150 @@
-import { useMemo, useState } from "react";
-import type { Campaign } from "../types";
+import { useEffect, useState } from "react";
+import type { Campaign, Session } from "../types";
+import {hasDraft,matchesFolder,searchFolders} from "../lib/folders";
+import {Modal} from "./Modal";
 
 type Props = {
   campaigns: Campaign[];
+  live: Record<string,Session>;
   activeCampaignId: string;
   activeSessionId: string;
-  activeEncounterId: string | null;
-  activeEncounterName: string;
-  activeEncounterPlayed: boolean;
   open: boolean;
   onClose: () => void;
-  onSelectCampaign: (id: string) => void;
   onSelectSession: (campaignId: string, sessionId: string) => void;
   onLoadEncounter: (campaignId: string, sessionId: string, encounterId: string) => void;
   onDeleteEncounter: (campaignId: string, sessionId: string, encounterId: string) => void;
   onAddCampaign: (name: string) => void;
   onAddSession: (campaignId: string, name: string) => void;
+  onRename: (campaignId:string,sessionId:string|undefined,name:string)=>void;
   onNewEncounter: () => void;
 };
 
+type Editor = {title:string; value:string; save:(value:string)=>void; creating?:boolean};
+
 export function NavTree({
-  campaigns,
-  activeCampaignId,
-  activeSessionId,
-  activeEncounterId,
-  activeEncounterName,
-  activeEncounterPlayed,
-  open,
-  onClose,
-  onSelectCampaign,
-  onSelectSession,
-  onLoadEncounter,
-  onDeleteEncounter,
-  onAddCampaign,
-  onAddSession,
-  onNewEncounter,
+  campaigns,live,activeCampaignId,activeSessionId,open,onClose,onSelectSession,
+  onLoadEncounter,onDeleteEncounter,onAddCampaign,onAddSession,onRename,onNewEncounter,
 }: Props) {
-  const [campaignName, setCampaignName] = useState("");
-  const [sessionName, setSessionName] = useState("");
-  const [openCampaigns, setOpenCampaigns] = useState<Record<string, boolean>>({});
-  const [openSessions, setOpenSessions] = useState<Record<string, boolean>>({});
+  const [query,setQuery] = useState("");
+  const [editor,setEditor] = useState<Editor | null>(null);
+  const [expanded,setExpanded] = useState<Record<string,boolean>>({});
+  const [searchOpen,setSearchOpen] = useState<Record<string,boolean>>({});
+  const searching = Boolean(query.trim());
+  const folders = searchFolders(campaigns,live,query);
 
-  const expandedCampaigns = useMemo(() => {
-    const next = { ...openCampaigns };
-    if (next[activeCampaignId] === undefined) next[activeCampaignId] = true;
-    return next;
-  }, [openCampaigns, activeCampaignId]);
+  useEffect(()=>{
+    setExpanded(current=>({...current,[activeCampaignId]:true,[activeSessionId]:true}));
+    setQuery("");
+  },[activeCampaignId,activeSessionId]);
 
-  const expandedSessions = useMemo(() => {
-    const next = { ...openSessions };
-    if (next[activeSessionId] === undefined) next[activeSessionId] = true;
-    return next;
-  }, [openSessions, activeSessionId]);
+  function isOpen(id:string) {
+    return searching ? searchOpen[id] !== false : !!expanded[id];
+  }
+  function toggle(id:string) {
+    const next = !isOpen(id);
+    (searching ? setSearchOpen : setExpanded)(current=>({...current,[id]:next}));
+  }
+  function rename(name:string,campaignId:string,sessionId?:string) {
+    const title = sessionId ? "Zmień nazwę sesji" : "Zmień nazwę kampanii";
+    return <button className="folder-icon" aria-label={title+" · "+name} title={title}
+      onClick={()=>setEditor({title,value:name,save:value=>onRename(campaignId,sessionId,value)})}>✎</button>;
+  }
+  function select(cid:string,sid:string) {
+    setExpanded(current=>({...current,[cid]:true,[sid]:true}));
+    setQuery("");
+    onSelectSession(cid,sid);
+    onClose();
+  }
 
-  return (
-    <>
-      {open && <button type="button" className="nav-backdrop" aria-label="Zamknij kampanie" onClick={onClose} />}
-      <aside className={`nav-tree ${open ? "open" : ""}`}>
-        <div className="nav-tree-head">
-          <div>
-
-            <h2>Kampanie</h2>
-          </div>
-          <button type="button" className="ghost nav-close" onClick={onClose}>
-            Zamknij
-          </button>
-        </div>
-
-        <div className="nav-folders">
-          {campaigns.map((campaign) => {
-            const campaignOpen = expandedCampaigns[campaign.id] ?? campaign.id === activeCampaignId;
-            return (
-              <section key={campaign.id} className={`nav-folder ${campaign.id === activeCampaignId ? "active" : ""}`}>
-                <button
-                  type="button"
-                  className="nav-folder-toggle"
-                  onClick={() => {
-                    setOpenCampaigns((current) => ({ ...current, [campaign.id]: !campaignOpen }));
-                    onSelectCampaign(campaign.id);
-                  }}
-                >
-                  <span className="nav-caret">{campaignOpen ? "▾" : "▸"}</span>
-                  <span>{campaign.name}</span>
-                </button>
-                {campaignOpen && (
-                  <div className="nav-children">
-                    {campaign.sessions.map((session) => {
-                      const sessionOpen = expandedSessions[session.id] ?? session.id === activeSessionId;
-                      return (
-                        <section
-                          key={session.id}
-                          className={`nav-folder session ${session.id === activeSessionId ? "active" : ""}`}
-                        >
-                          <button
-                            type="button"
-                            className="nav-folder-toggle"
-                            onClick={() => {
-                              setOpenSessions((current) => ({ ...current, [session.id]: !sessionOpen }));
-                              onSelectSession(campaign.id, session.id);
-                            }}
-                          >
-                            <span className="nav-caret">{sessionOpen ? "▾" : "▸"}</span>
-                            <span>{session.name}</span>
-                          </button>
-                          {sessionOpen && (
-                            <div className="nav-children">
-                              {session.id === activeSessionId &&
-                                !session.encounters.some((encounter) => encounter.id === activeEncounterId) && (
-                                  <button type="button" className={`nav-leaf current ${activeEncounterPlayed ? "played" : ""}`} onClick={onNewEncounter}>
-                                    {activeEncounterName || "Nowa potyczka"}
-                                  </button>
-                                )}
-                              {session.id === activeSessionId &&
-                                session.encounters.some((encounter) => encounter.id === activeEncounterId) && (
-                                  <button type="button" className="nav-leaf" onClick={onNewEncounter}>
-                                    Nowa potyczka
-                                  </button>
-                                )}
-                              {session.encounters.map((encounter) => (
-                                <div key={encounter.id} className="nav-leaf-row">
-                                  <button
-                                    type="button"
-                                    className={`nav-leaf ${session.id === activeSessionId && encounter.id === activeEncounterId ? "current" : ""} ${encounter.played ? "played" : ""}`}
-                                    onClick={() => onLoadEncounter(campaign.id, session.id, encounter.id)}
-                                  >
-                                    {encounter.name}
-                                    <small style={{display:"block"}}>
-                                      {encounter.snapshot
-                                        ? (encounter.snapshot.phase === "ended" ? "Zobacz wynik" : "Wznów") + " · R" + encounter.snapshot.round + " · " + new Date(encounter.savedAt).toLocaleTimeString("pl-PL")
-                                        : "Szablon"}
-                                    </small>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="nav-delete"
-                                    aria-label={`Usuń ${encounter.name}`}
-                                    onClick={() => onDeleteEncounter(campaign.id, session.id, encounter.id)}
-                                  >
-                                    ×
-                                  </button>
-                                </div>
-                              ))}
-                              {session.encounters.length === 0 && (
-                                <p className="nav-empty">Brak zapisanych potyczek</p>
-                              )}
-                            </div>
-                          )}
-                        </section>
-                      );
-                    })}
-                    <form
-                      className="nav-add"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        onAddSession(campaign.id, sessionName);
-                        setSessionName("");
-                      }}
-                    >
-                      <input
-                        aria-label="Nowa sesja" placeholder="Nowa sesja"
-                        value={campaign.id === activeCampaignId ? sessionName : ""}
-                        onChange={(event) => setSessionName(event.target.value)}
-                        onFocus={() => onSelectCampaign(campaign.id)}
-                      />
-                      <button type="submit">Dodaj</button>
-                    </form>
+  return <>
+    {open && <button className="nav-backdrop" aria-label="Zamknij kampanie" onClick={onClose}/>}
+    <aside aria-label="Kampanie i sesje" className={`nav-tree ${open ? "open" : ""}`}
+      onKeyDown={e=>{if(e.key==="Escape" && open && !query) onClose();}}>
+      <div className="nav-tree-head">
+        <h2>Kampanie</h2>
+        <button className="ghost nav-close" onClick={onClose}>Zamknij</button>
+      </div>
+      <input type="search" aria-label="Szukaj kampanii, sesji lub potyczki" placeholder="Szukaj w kampaniach…"
+        value={query} onChange={e=>{setQuery(e.target.value);setSearchOpen({});}}/>
+      <div className="nav-folders">
+        {!folders.length && <p className="nav-empty" role="status">Brak wyników. Spróbuj innej nazwy.</p>}
+        {folders.map(c=>{
+          const active=c.id===activeCampaignId;
+          return <section key={c.id} className={active?"nav-folder active":"nav-folder"}>
+            <div className="folder-row">
+              <button className="folder-name" aria-expanded={isOpen(c.id)} onClick={()=>toggle(c.id)}>
+                <span aria-hidden="true">{isOpen(c.id)?"▾":"▸"}</span>{c.name}
+              </button>
+              {rename(c.name,c.id)}
+            </div>
+            {isOpen(c.id) && <div className="nav-children">
+              {c.sessions.map(game=>{
+                const current=active && game.id===activeSessionId;
+                const state=live[game.id];
+                const draft=state && !state.encounterId && hasDraft(state,game);
+                return <section key={game.id} className={current?"nav-folder session active":"nav-folder session"}>
+                  <div className="folder-row">
+                    <button className="folder-icon" aria-expanded={isOpen(game.id)}
+                      aria-label={(isOpen(game.id)?"Zwiń ":"Rozwiń ")+game.name} onClick={()=>toggle(game.id)}>
+                      {isOpen(game.id)?"▾":"▸"}
+                    </button>
+                    <button className="folder-name" aria-current={current?"true":undefined}
+                      onClick={()=>select(c.id,game.id)}>{game.name}</button>
+                    {rename(game.name,c.id,game.id)}
                   </div>
-                )}
-              </section>
-            );
-          })}
+                  {isOpen(game.id) && <div className="nav-children">
+                    {draft && (!searching || [c.name,game.name,state.encounterName].some(name=>matchesFolder(name,query))) &&
+                      <button className={current?"nav-leaf current":"nav-leaf"} onClick={()=>select(c.id,game.id)}>
+                        {state.encounterName || "Nowa potyczka"}<small>Przygotowanie</small>
+                      </button>}
+                    {game.encounters.map(entry=>{
+                      const selected=state?.encounterId===entry.id;
+                      const snapshot=entry.snapshot;
+                      const status=!snapshot?"Szablon":snapshot.phase==="ended"?"Wynik":snapshot.turnsStarted?"Walka":"Inicjatywa";
+                      return <div key={entry.id} className="nav-leaf-row">
+                        <button className={`nav-leaf ${current && selected?"current":""} ${entry.played?"played":""}`}
+                          aria-current={current && selected?"page":undefined}
+                          onClick={()=>selected ? select(c.id,game.id) : onLoadEncounter(c.id,game.id,entry.id)}>
+                          {selected ? state.encounterName || entry.name : entry.name}
+                          <small>{status}{snapshot ? " · R"+snapshot.round+" · "+new Date(entry.savedAt).toLocaleDateString("pl-PL") : ""}</small>
+                        </button>
+                        <button className="nav-delete" aria-label={"Usuń "+entry.name} title="Usuń potyczkę"
+                          onClick={()=>onDeleteEncounter(c.id,game.id,entry.id)}>×</button>
+                      </div>;
+                    })}
+                    {current && !draft && !state?.encounterId && !searching &&
+                      <button className="nav-leaf current" onClick={()=>select(c.id,game.id)}>Nowa potyczka<small>Przygotowanie</small></button>}
+                    {!current && !draft && !game.encounters.length && <p className="nav-empty">Brak potyczek</p>}
+                    {current && (draft || state?.encounterId) && <button className="folder-add" onClick={onNewEncounter}>+ Nowa potyczka</button>}
+                  </div>}
+                </section>;
+              })}
+              <button className="folder-add" onClick={()=>setEditor({title:"Nowa sesja",value:"",creating:true,
+                save:value=>onAddSession(c.id,value)})}>+ Nowa sesja</button>
+            </div>}
+          </section>;
+        })}
+      </div>
+      <button onClick={()=>setEditor({title:"Nowa kampania",value:"",creating:true,save:onAddCampaign})}>+ Nowa kampania</button>
+    </aside>
+    {editor && <Modal label={editor.title} close={()=>setEditor(null)}>
+      <form className="confirm-dialog folder-editor" onSubmit={e=>{
+        e.preventDefault();
+        if (!editor.creating && !editor.value.trim()) return;
+        editor.save(editor.value.trim());
+        setEditor(null);
+        setQuery("");
+        if (editor.creating) onClose();
+      }}>
+        <h2>{editor.title}</h2>
+        <label>Nazwa<input autoFocus onFocus={e=>e.target.select()} value={editor.value}
+          placeholder={editor.creating?"Pusta nazwa nada kolejny numer":undefined}
+          onChange={e=>setEditor({...editor,value:e.target.value})}/></label>
+        <div className="confirm-actions">
+          <button type="button" onClick={()=>setEditor(null)}>Anuluj</button>
+          <button className="start" disabled={!editor.creating && !editor.value.trim()}>{editor.creating?"Utwórz":"Zapisz"}</button>
         </div>
-
-        <form
-          className="nav-add"
-          onSubmit={(event) => {
-            event.preventDefault();
-            onAddCampaign(campaignName);
-            setCampaignName("");
-            onClose();
-          }}
-        >
-          <input
-            aria-label="Nowa kampania" placeholder="Nowa kampania"
-            value={campaignName}
-            onChange={(event) => setCampaignName(event.target.value)}
-          />
-          <button type="submit">Utwórz</button>
-        </form>
-      </aside>
-    </>
-  );
+      </form>
+    </Modal>}
+  </>;
 }
