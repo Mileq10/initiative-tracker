@@ -28,6 +28,7 @@ export function searchFolders(campaigns: Campaign[], live: Record<string,Session
 
 export function hasDraft(session: Session | undefined, game: GameSession) {
   if (!session || session.phase !== "prep") return false;
+  if (session.roster?.length) return true;
   if (Object.keys(session.joined).length || session.enemies.some(enemy=>enemy.initiative !== null || enemy.hp !== enemy.maxHp)) return true;
   const saved = game.encounters.find(entry => entry.id === session.encounterId);
   if (!saved) return session.enemies.length > 0 || (!!session.encounterName.trim() && session.encounterName !== "Nowa potyczka");

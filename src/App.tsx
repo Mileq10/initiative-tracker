@@ -1,3 +1,5 @@
+import {NextEncounter} from "./components/NextEncounter";
+import {nextEncounter,prepareTemplate} from "./lib/nextEncounter";
 import {hasDraft,renameFolder} from "./lib/folders";
 import { encounterView, stageLabels, type Stage } from "./lib/stages";
 import { settlement } from "./lib/loot";
@@ -750,39 +752,9 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
       activeCampaignId: campaignId,
       activeSessionId: sessionId,
     }));
-    const enemies: Combatant[] = saved.enemies.map((enemy) => ({
-      id: uid("enemy"),
-      side: enemy.side === "npc" ? "npc" : "enemy",
-      name: enemy.name,
-      groupId: enemy.groupId,
-      monsterId: enemy.monsterId || undefined,
-      maxHp: enemy.maxHp,
-      hp: enemy.maxHp,
-      ac: enemy.ac,
-      dex: enemy.dex,
-      initBonus: enemy.initBonus,
-      initiative: null,
-      crLabel: enemy.crLabel,
-      xp: enemy.xp,
-      notes: enemy.notes ?? "",
-      color: enemy.side === "npc" ? settings.npcColor : undefined,
-    }));
-    patchStore((current) => ({
+    patchStore(current=>({
       ...current,
-      sessions: {
-        ...current.sessions,
-        [sessionId]: saved.snapshot ?? {
-          encounterId: saved.id,
-          encounterName: saved.name,
-          enemies,
-          joined: {},
-          phase: "prep",
-          turnId: null,
-          round: 1,
-          turnsStarted: false,
-          played: Boolean(saved.played),
-        },
-      },
+      sessions:{...current.sessions,[sessionId]:saved.snapshot ?? prepareTemplate(saved,settings.npcColor)},
     }));
     setJoinDraft({});
     setPlayedPrompt(false);
@@ -1125,7 +1097,7 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
       {preparing && (
         <section className="party-bar">
           <div className="section-head">
-            <h2>{fight ? "Drużyna tej walki" : "Drużyna kampanii"}</h2>
+            <h2>{session.roster ? "Drużyna tej walki" : "Drużyna kampanii"}</h2>
 
           </div>
           <div className="party-stack">
@@ -1287,7 +1259,6 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
                 setBestiaryOpen(true);
               }}>Kontynuuj kolejną falą</button>}
               {turnsOpen && <button onClick={()=>setAreaOpen(true)}>Obrażenia grupowe</button>}
-              {ended && <button onClick={returnToPrep}>Rozegraj ponownie</button>}
               <details className="actions-menu">
 
                 <summary aria-label="Opcje potyczki">•••</summary>
@@ -1521,6 +1492,11 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
                 <button disabled={!session.redo?.length} onClick={() => rewind("redo")}>Ponów</button>
                 <button aria-expanded={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>Historia</button>
               </div>
+              {ended && <NextEncounter state={session} party={party} entries={gameSession.encounters}
+                replay={returnToPrep} onNext={(entry,selection)=>{
+                  updateSession(()=>nextEncounter(session,party,entry,settings.npcColor,selection));
+                  notify(entry ? "Przygotowano "+entry.name : "Przygotowano nową potyczkę");
+                }}/>}
               {turnsOpen && !!session.reminders?.length && <button className="notice-jump" onClick={()=>noticeRef.current?.scrollIntoView({block:"center"})}>
                 Przypomnienia ({session.reminders.length})
               </button>}
@@ -1615,7 +1591,7 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
         <Modal label="Drużyna" close={() => setPartyOpen(false)}>
           <aside className="catalog" onClick={(event) => event.stopPropagation()}>
             <header>
-              <h2>Drużyna · {onBoard ? "tylko ta walka" : campaign.name}</h2>
+              <h2>Drużyna · {session.roster ? "tylko ta walka" : campaign.name}</h2>
               <button type="button" className="ghost" onClick={() => setPartyOpen(false)}>
                 Zamknij
               </button>
@@ -1682,7 +1658,7 @@ export default function App({initial,raw}:{initial:Store;raw:string|null}) {
                   onChange={(event) => setPartyForm({ ...partyForm, notes: event.target.value })}
                 />
               </label>
-              <button type="submit">{onBoard ? "Dodaj do tej walki" : "Dodaj do kampanii"}</button>
+              <button type="submit">{session.roster ? "Dodaj do tej walki" : "Dodaj do kampanii"}</button>
             </form>
           </aside>
         </Modal>

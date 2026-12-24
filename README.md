@@ -40,6 +40,14 @@ Dane zostają w przeglądarce (`localStorage`). Ustawienia zawierają eksport i 
 - „+ Efekt” pozwala wskazać źródło oraz turę rozpatrzenia. Licznik zlicza wystąpienia wybranego początku lub końca tury. Kliknij stan, by zobaczyć jego opis lub go usunąć. Przy przypomnieniu MG rozstrzyga wynik i wybiera „Rozpatrzono” lub „Zakończ efekt”.
 - N i P przesuwają kolejkę, a znak zapytania otwiera listę skrótów. Użyj cofania, by odtworzyć pełny stan sprzed zmiany tury.
 
+## Kolejna walka w tej samej sesji
+
+W podsumowaniu kliknij „Następna walka →”, aby przygotować pustą potyczkę. Strzałka obok przycisku rozwija listę szablonów zapisanych w tej sesji. Zakończone i trwające walki pozostają w panelu kampanii.
+
+Drużyna przechodzi z aktualnymi PW. Jeśli pozostały tymczasowe PW lub efekty, zaznacz te, które nadal obowiązują. Tymczasowe PW są domyślnie zaznaczone. Efekt odliczany według tury przeciwnika z poprzedniej walki wymaga ręcznego usunięcia. Inicjatywę ustalasz od nowa. Wynik, łup i PD poprzedniej potyczki pozostają w jej historii.
+
+„Rozegraj ponownie” przygotowuje kopię poprzedniego starcia z bazową drużyną kampanii. „Kontynuuj kolejną falą” pozostawia walkę w tym samym wpisie historii.
+
 ## Testy
 
 Uruchom `npm test` w Node.js 22.18+ i `npm run build`. Podgląd produkcyjny przez `npm run preview` korzysta ze ścieżki `/initiative-tracker/`. Scenariusze odbiorcze i postęp są w [PLAN.md](PLAN.md).
